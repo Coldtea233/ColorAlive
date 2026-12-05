@@ -1,8 +1,6 @@
 # ColorAlive
 
-ColorAlive 是面向 ColorOS 的 LSPosed 动态壁纸模块，将自选照片贯穿到息屏、锁屏和桌面。
-
-项目地址：[Coldtea233/ColorAlive](https://github.com/Coldtea233/ColorAlive)
+ColorAlive 是面向 ColorOS 的 LSPosed 动态壁纸模块，基于 OpenAlive 的照片壁纸功能，将自选照片贯穿到息屏、锁屏和桌面。原项目见 [Maga-King/OpenAlive](https://github.com/Maga-King/OpenAlive)。
 
 ## 功能
 
@@ -12,8 +10,8 @@ ColorAlive 是面向 ColorOS 的 LSPosed 动态壁纸模块，将自选照片贯
 - 息屏、锁屏和桌面三态预览
 - 启航、留光、星月、轻启、山脉和银河等息屏效果
 - 息屏效果位置预览与拖动调整，支持独立位置
-- 息屏后持续旋转开关与 1 秒缓动停转
-- COUI-Kit 组件、背景模糊、主题模式和 Monet 动态取色
+- 启航支持息屏后持续旋转，默认在息屏后约 1 秒内缓动停转
+- COUI 和 Material 界面风格，支持浅色、深色、跟随系统和 Monet 动态取色
 - LSP、ROOT、系统壁纸绑定状态显示
 - ColorOS 17 连贯息屏动画与系统界面 Hook
 
@@ -30,13 +28,10 @@ ColorAlive 依赖 ColorOS 的系统壁纸、SystemUI 和息屏接口。其他 An
 
 ## LSPosed 配置
 
-安装后在 LSPosed 中启用 ColorAlive，作用域至少包含：
-
-- 系统框架
-- 系统界面
-- 壁纸与个性化（`com.oplus.wallpapers`）
-
-首次使用时，从系统动态壁纸选择器将 ColorAlive 应用到桌面或桌面与锁屏。完成首次绑定后，可直接在 ColorAlive 内切换已保存的壁纸。
+1. 安装 ColorAlive（包名 `org.coloralive`），并授予 Root 权限。
+2. 在 LSPosed 中启用 ColorAlive，勾选系统框架（`android`）、系统界面（`com.android.systemui`）和壁纸与个性化（`com.oplus.wallpapers`）。
+3. 打开 ColorAlive，点右下角的「+」从相册添加照片，裁切后保存。
+4. 点「设为系统壁纸」，在系统界面完成首次绑定。之后可以在 ColorAlive 内直接应用其他壁纸。
 
 修改作用域后，可以在主页右上角重启 LSP 作用域。系统框架作用域的变化仍需要重启设备。
 
@@ -46,8 +41,7 @@ ColorAlive 依赖 ColorOS 的系统壁纸、SystemUI 和息屏接口。其他 An
 
 - Gradle Wrapper 9.6.0
 - Android Gradle Plugin 9.4.1
-- Kotlin 2.4.20
-- Compose Compiler 2.4.20
+- AGP 内置 Kotlin，Compose Compiler 2.4.20
 - JDK 25
 - Android SDK 37.1
 - Build Tools 37.0.0
@@ -56,30 +50,25 @@ ColorAlive 依赖 ColorOS 的系统壁纸、SystemUI 和息屏接口。其他 An
 
 在 Windows 上请从纯 ASCII 路径构建，并确保 `JAVA_HOME`、`ANDROID_HOME` 和 Rust 工具链已配置。
 
-```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
+```sh
+rustup target add aarch64-linux-android
+bash gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-Debug APK 位于：
+Windows 使用 `.\gradlew.bat` 执行同样的 Gradle 任务。Debug APK 位于：
 
 ```text
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-正式签名构建需要设置 `OPENALIVE_KEYSTORE`、`OPENALIVE_STORE_PASSWORD` 和 `OPENALIVE_KEY_ALIAS`。
-
-```powershell
-.\gradlew.bat :app:assembleRelease
-```
-
-本地工作区可以使用 `debug-local.ps1` 完成编译、安装、启动应用和日志抓取。该脚本按设备环境生成，不随仓库提交。
+连接已开启 USB 或无线调试的设备后，可用 `:app:installDebug` 构建并安装调试包。签名构建和真机验收见 [BUILD.md](BUILD.md)。
 
 ## 项目结构
 
 - `app/src/main/kotlin/org/coloralive/` Compose 页面、COUI-Kit UI、设置和壁纸库
 - `app/java/org/coloralive/` WallpaperService、ColorOS Hook、Root/LSP 通信和数据层
 - `app/assets/` 保留的照片渲染、遮罩和息屏预览资源
-- `app/res/` Android 清单、图标、壁纸服务和预览资源
+- `app/AndroidManifest.xml` 和 `app/res/` Android 清单、图标和预览资源
 - `native/` Rust/GLES 照片壁纸渲染层
 - `tests/` 原生渲染、ColorOS 状态和动画时序测试
 - `tools/` 资源导入与验收辅助脚本
@@ -88,4 +77,4 @@ app/build/outputs/apk/debug/app-debug.apk
 
 ## 许可
 
-ColorAlive 自实现代码使用 MIT License。COUI-Kit、Jetpack Compose、AndroidX、Xposed API 和随项目保留的第三方资源遵循各自上游许可，详见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+项目代码使用 [MIT License](LICENSE)，并保留 OpenAlive 原项目的版权声明。第三方组件和资源来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。
