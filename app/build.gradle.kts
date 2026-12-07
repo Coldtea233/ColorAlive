@@ -17,8 +17,8 @@ android {
         applicationId = "org.coloralive"
         minSdk = 31
         targetSdk = 35
-        versionCode = 60
-        versionName = "0.5.0-preview"
+        versionCode = 63
+        versionName = "1.1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildFeatures { compose = true }

@@ -7,20 +7,23 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,9 +52,12 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -75,6 +81,9 @@ import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.rememberCouiTextStyle
 import com.itos.coui.theme.CouiTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.absoluteValue
@@ -115,8 +124,13 @@ internal fun WallpaperGallery(
     busy: Boolean,
     onApply: (Long) -> Unit,
     onEdit: (Long) -> Unit,
+    onScrolledChange: (Boolean) -> Unit,
+    revealId: Long?,
+    onRevealed: (Long) -> Unit,
 ) {
+    val reportScroll by rememberUpdatedState(onScrolledChange)
     if (entries.isEmpty()) {
+        LaunchedEffect(Unit) { reportScroll(false) }
         Column(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
         ) {
@@ -148,11 +162,18 @@ internal fun WallpaperGallery(
     if (layout == LibraryLayout.Flow) {
         BoxWithConstraints(Modifier.fillMaxSize().consumeWindowInsets(padding)) {
             val viewportHeight = maxHeight - padding.calculateTopPadding() - padding.calculateBottomPadding()
+            val heightBudget = (viewportHeight - flowOuterTop - flowOuterBottom - flowTop).coerceAtLeast(320.dp)
+            val cardWidth = minOf(maxWidth * flowWidthFraction, 320.dp,
+                heightBudget / (1f / flowRatio + flowReflectionFraction))
+            FlowRoomBackground(cardWidth, padding.calculateTopPadding() + flowOuterTop)
             val scroll = rememberScrollState()
+            LaunchedEffect(scroll) {
+                snapshotFlow { scroll.value > 0 }.collect { reportScroll(it) }
+            }
             Column(Modifier.fillMaxSize().styleScroll(scroll).padding(padding)
                 .padding(top = flowOuterTop, bottom = if (materialUi) 76.dp else flowOuterBottom)) {
                 key(entries.size) {
-                    FlowGallery(entries, activeId, busy, onApply, onEdit, viewportHeight)
+                    FlowGallery(entries, activeId, busy, onApply, onEdit, cardWidth, revealId, onRevealed)
                 }
             }
         }
@@ -161,7 +182,19 @@ internal fun WallpaperGallery(
     val columns = if (layout == LibraryLayout.Compact) 3 else 2
     val tileShape = if (materialUi) MaterialTheme.shapes.large else if (columns == 3) compactWallpaperShape else relaxedWallpaperShape
     val overscroll = if (materialUi) androidx.compose.foundation.rememberOverscrollEffect() else rememberCouiOverscrollEffect()
+    val listState = rememberLazyListState()
+    val revealIndex = entries.indexOfFirst { it.id == revealId }
+    LaunchedEffect(revealId, revealIndex) {
+        if (revealId != null && revealIndex >= 0) {
+            listState.scrollToItem(revealIndex / columns)
+            onRevealed(revealId)
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.canScrollBackward }.collect { reportScroll(it) }
+    }
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().consumeWindowInsets(padding),
         contentPadding = PaddingValues(
             top = padding.calculateTopPadding() + 8.dp,
@@ -211,15 +244,61 @@ private fun Tile(entry: GalleryEntry, shape: Shape, onClick: () -> Unit) {
 }
 
 @Composable
+private fun FlowRoomBackground(cardWidth: Dp, top: Dp) {
+    val dark = LocalAppDarkMode.current
+    val page = uiBackground
+    if (dark) return
+    val cardBottom = flowTop + cardWidth / flowRatio
+    val floor = cardWidth * flowReflectionFraction
+    Box(Modifier.fillMaxWidth().padding(top = top).height(cardBottom + floor * 1.65f).drawWithCache {
+        val peak = (cardBottom + floor * .08f).toPx() / size.height
+        val shoulder = lerp(page, Color.Black, .085f)
+        val shadow = Brush.verticalGradient(
+            0f to page,
+            (peak * .54f) to page,
+            (peak * .82f) to lerp(page, shoulder, .55f),
+            peak to shoulder,
+            (peak + (1f - peak) * .34f) to lerp(shoulder, page, .29f),
+            (peak + (1f - peak) * .66f) to lerp(shoulder, page, .8f),
+            (peak + (1f - peak) * .88f) to lerp(shoulder, page, .98f),
+            1f to page,
+        )
+        val center = Offset(size.width / 2f, (cardBottom + floor * .25f).toPx())
+        val radius = size.width * .49f
+        val spotlight = Brush.radialGradient(
+            0f to page.copy(alpha = .73f),
+            .55f to page.copy(alpha = .49f),
+            1f to page.copy(alpha = 0f),
+            center = center,
+            radius = radius,
+        )
+        onDrawBehind {
+            drawRect(shadow)
+            scale(1f, .52f, pivot = center) { drawCircle(spotlight, radius, center) }
+        }
+    })
+}
+
+@Composable
 private fun FlowGallery(
     entries: List<GalleryEntry>,
     activeId: Long?,
     busy: Boolean,
     onApply: (Long) -> Unit,
     onEdit: (Long) -> Unit,
-    viewportHeight: Dp,
+    cardWidth: Dp,
+    revealId: Long?,
+    onRevealed: (Long) -> Unit,
 ) {
-    val state = rememberPagerState(initialPage = entries.indexOfFirst { it.id == activeId }.coerceAtLeast(0)) { entries.size }
+    val revealIndex = entries.indexOfFirst { it.id == revealId }
+    val state = rememberPagerState(initialPage = revealIndex.takeIf { it >= 0 }
+        ?: entries.indexOfFirst { it.id == activeId }.coerceAtLeast(0)) { entries.size }
+    LaunchedEffect(revealId, revealIndex) {
+        if (revealId != null && revealIndex >= 0) {
+            state.scrollToPage(revealIndex)
+            onRevealed(revealId)
+        }
+    }
     val position = (state.currentPage + state.currentPageOffsetFraction).coerceIn(0f, entries.lastIndex.toFloat())
     val leftIndex = floor(position).toInt()
     val rightIndex = (leftIndex + 1).coerceAtMost(entries.lastIndex)
@@ -231,31 +310,24 @@ private fun FlowGallery(
         }
     val left = reflections[leftIndex]
     val right = reflections[rightIndex]
-    val dark = LocalAppDarkMode.current
     val page = uiBackground
     val tint = lerp(left?.tint ?: right?.tint ?: page, right?.tint ?: left?.tint ?: page, fade)
-    val atmosphere = if (materialUi) page else lerp(page, tint, if (dark) .11f else .15f)
     val settle = PagerDefaults.flingBehavior(
         state = state,
         pagerSnapDistance = PagerSnapDistance.atMost(entries.size.coerceAtLeast(1)),
         snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val heightBudget = (viewportHeight - flowOuterTop - flowOuterBottom - flowTop).coerceAtLeast(320.dp)
-        val cardWidth = minOf(maxWidth * flowWidthFraction, 320.dp,
-            heightBudget / (1f / flowRatio + flowReflectionFraction))
         val cardHeight = cardWidth / flowRatio
         val side = (maxWidth - cardWidth) / 2
         val head = flowTop
         val floor = cardWidth * flowReflectionFraction
         Box(
-            Modifier.fillMaxWidth().height(head + cardHeight + floor).background(
-                Brush.verticalGradient(0f to page, .12f to atmosphere, .76f to atmosphere, 1f to page),
-            ),
+            Modifier.fillMaxWidth().height(head + cardHeight + floor),
         ) {
             WallpaperReflection(
                 left?.image, right?.image, fade, tint,
-                Modifier.fillMaxWidth().offset(y = head + cardHeight - 1.dp).height(floor + 1.dp),
+                Modifier.fillMaxWidth().offset(y = head + cardHeight - 10.dp).height(floor + 10.dp),
                 cardWidth,
             )
             HorizontalPager(
@@ -272,7 +344,7 @@ private fun FlowGallery(
                 val selected = index == state.currentPage
                 val source = remember { MutableInteractionSource() }
                 val shape = if (materialUi) MaterialTheme.shapes.extraLarge else RoundedCornerShape((cardWidth * .095f))
-                val backdrop = if (selected && !materialUi) rememberCouiBackdrop() else null
+                val backdrop = if (selected) rememberCouiBackdrop() else null
                 val openEditor = { onEdit(entry.id) }
                 val click = if (materialUi) Modifier.clickable(role = Role.Button, onClickLabel = "编辑壁纸", onClick = openEditor)
                     else Modifier.clickable(source, indication = null, role = Role.Button, onClickLabel = "编辑壁纸", onClick = openEditor)
@@ -305,7 +377,7 @@ private fun FlowGallery(
                             text = requireNotNull(entry.action),
                             enabled = !busy,
                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 17.dp),
-                            backdrop = backdrop,
+                            backdrop = requireNotNull(backdrop),
                             onClick = { onApply(entry.id) },
                         )
                     }
@@ -327,7 +399,7 @@ internal fun WallpaperStatusBadge(
     backdrop: CouiBackdrop?,
     prominent: Boolean = false,
 ) {
-    if (materialUi) {
+    if (materialUi && !prominent) {
         Surface(modifier = modifier, shape = MaterialTheme.shapes.small,
             color = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
@@ -366,15 +438,9 @@ internal fun WallpaperStatusBadge(
 }
 
 @Composable
-internal fun WallpaperApplyButton(
-    text: String, enabled: Boolean, modifier: Modifier, backdrop: CouiBackdrop?, onClick: () -> Unit,
+private fun WallpaperApplyButton(
+    text: String, enabled: Boolean, modifier: Modifier, backdrop: CouiBackdrop, onClick: () -> Unit,
 ) {
-    if (materialUi) {
-        Button(onClick = onClick, modifier = modifier, enabled = enabled) {
-            androidx.compose.material3.Text(text)
-        }
-        return
-    }
     val shape = CircleShape
     val source = remember { MutableInteractionSource() }
     Box(
@@ -385,7 +451,7 @@ internal fun WallpaperApplyButton(
         Box(
             Modifier.heightIn(min = 32.dp).widthIn(min = 74.dp).clip(shape)
                 .drawCouiBackdrop(
-                    requireNotNull(backdrop),
+                    backdrop,
                     shape = { shape },
                     effects = { blur(15.dp.toPx()) },
                     onDrawSurface = { drawRect(applyButtonFill) },
@@ -402,42 +468,75 @@ internal fun WallpaperApplyButton(
 
 @Composable
 internal fun WaterfallEditorApplyButton(text: String, entry: GalleryEntry, enabled: Boolean, onClick: () -> Unit) {
-    if (materialUi) {
-        Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            androidx.compose.material3.Text(text)
-        }
-        return
-    }
-    val source = remember { MutableInteractionSource() }
+    var pressed by remember(enabled) { mutableStateOf(false) }
+    val feedbackScope = rememberCoroutineScope()
+    val dark = LocalAppDarkMode.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) .94f else 1f,
+        animationSpec = spring(
+            dampingRatio = if (pressed) Spring.DampingRatioNoBouncy else Spring.DampingRatioMediumBouncy,
+            stiffness = if (pressed) Spring.StiffnessHigh else Spring.StiffnessMedium,
+        ),
+        label = "apply card press",
+    )
     val background = Color(0xFF777777)
     Box(
         Modifier.fillMaxWidth().padding(horizontal = CouiPageDefaults.horizontalMargin, vertical = 8.dp)
-            .heightIn(min = 56.dp),
+            .heightIn(min = 56.dp)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                var release: Job? = null
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    release?.cancel()
+                    pressed = true
+                    var up: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                .firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                up = change
+                                break
+                            }
+                            val afterScroll = awaitPointerEvent(PointerEventPass.Final).changes
+                                .firstOrNull { it.id == down.id } ?: break
+                            if (afterScroll.isConsumed) break
+                        }
+                    } finally {
+                        val remaining = up?.let { 72L - (it.uptimeMillis - down.uptimeMillis) } ?: 0L
+                        if (remaining > 0) {
+                            release = feedbackScope.launch {
+                                delay(remaining)
+                                pressed = false
+                            }
+                        } else {
+                            pressed = false
+                        }
+                    }
+                }
+            }
+            .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.matchParentSize().clip(CircleShape).background(background)) {
-            WallpaperCardImage(entry, Modifier.matchParentSize().blur(20.dp), background)
-        }
         Box(
-            modifier = Modifier.heightIn(min = CouiPageDefaults.rowMinHeight)
-                .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+            Modifier.matchParentSize()
+                .graphicsLayer { scaleX = scale; scaleY = scale },
             contentAlignment = Alignment.Center,
         ) {
+            Box(Modifier.matchParentSize().clip(CircleShape).background(background)) {
+                WallpaperCardImage(entry, Modifier.matchParentSize().blur(20.dp), background)
+                if (dark) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .46f)))
+            }
             Box(
-                modifier = Modifier.padding(vertical = 5.dp)
-                    .shadow(6.dp, CircleShape, clip = false)
-                    .clip(CircleShape)
-                    .heightIn(min = 36.dp)
-                    .background(Color.White.copy(alpha = .80f))
-                    .couiButtonFeedback(dark = false, interactionSource = source, enabled = enabled)
-                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                Modifier.heightIn(min = 32.dp).widthIn(min = 74.dp)
+                    .shadow(4.dp, CircleShape)
+                    .background(Color.White.copy(alpha = .80f), CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = text,
-                    kind = CouiTextKind.ItemTitle,
-                    color = Color.Black.copy(alpha = if (enabled) 1f else .45f),
-                )
+                Text(text = text, kind = CouiTextKind.ItemTitle,
+                    color = applyButtonText.copy(alpha = if (enabled) 1f else .45f))
             }
         }
     }
@@ -466,7 +565,7 @@ private fun WallpaperReflection(
                 center = Offset(centerX, 1.dp.toPx()), radius = size.width * .6f,
             )
             val fade = Brush.verticalGradient(
-                0f to Color.White, .10f to Color.White, .47f to Color.White.copy(alpha = .62f),
+                0f to Color.Transparent, .13f to Color.White, .47f to Color.White.copy(alpha = .68f),
                 .84f to Color.White.copy(alpha = .12f), 1f to Color.Transparent,
             )
             val sideFade = Brush.horizontalGradient(
@@ -496,6 +595,7 @@ private fun WallpaperReflection(
                 close()
             }
             val reflectionPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            val opacity = (164 + 63 * tint.luminance()).toInt()
             onDrawBehind {
                 scale(1f, .46f, pivot = Offset(centerX, 0f)) {
                     drawRect(glow, size = size.copy(height = height / .46f))
@@ -506,11 +606,11 @@ private fun WallpaperReflection(
                         val saved = canvas.save()
                         canvas.clipPath(reflectionClip)
                         if (left != null && leftProjection != null) {
-                            reflectionPaint.alpha = if (rightProjection == null) 164 else (164 * (1f - progress)).toInt()
+                            reflectionPaint.alpha = if (rightProjection == null) opacity else (opacity * (1f - progress)).toInt()
                             canvas.drawBitmap(left, leftProjection, reflectionPaint)
                         }
                         if (right != null && rightProjection != null && progress > 0f) {
-                            reflectionPaint.alpha = if (leftProjection == null) 164 else (164 * progress).toInt()
+                            reflectionPaint.alpha = if (leftProjection == null) opacity else (opacity * progress).toInt()
                             canvas.drawBitmap(right, rightProjection, reflectionPaint)
                         }
                         canvas.restoreToCount(saved)

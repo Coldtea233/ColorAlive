@@ -137,7 +137,7 @@ internal fun WallpaperOrderPage(
             },
             horizontalArrangement = Arrangement.spacedBy(sortColumnGap),
             verticalArrangement = Arrangement.spacedBy(sortRowGap),
-            overscrollEffect = if (materialUi) androidx.compose.foundation.rememberOverscrollEffect() else rememberCouiOverscrollEffect(),
+            overscrollEffect = rememberCouiOverscrollEffect(),
         ) {
             items(entries, key = { it.id }) { entry ->
                 val moving = dragged?.entry?.id == entry.id

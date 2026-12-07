@@ -18,12 +18,12 @@ final class TextureMotion {
     private static SceneMotion track(int w,int h,boolean awake,int style){
         return style>=1&&style<=3?new SceneMotion(w,h,awake?1:0,-1,style,6):null;
     }
-    void change(int mode,boolean animate){
+    void change(int mode,boolean animate,boolean settleHiddenTexture){
         if(mode==this.mode){if(!animate)finish();return;}
         if(shared&&this.mode==1&&mode==2){if(lock!=null)lock.preserveMode(2);this.mode=mode;return;}
         if(mode==0){change(lock,0,animate);if(home!=lock)change(home,0,animate);}
         else{
-            change(mode==1?lock:home,1,animate);
+            change(mode==1?lock:home,1,animate&&!settleHiddenTexture);
             if(shared&&mode==2&&lock!=null)lock.preserveMode(2);
         }
         this.mode=mode;

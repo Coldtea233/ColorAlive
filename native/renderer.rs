@@ -5,6 +5,7 @@ mod frame_rear { include!("frame_rear.rs"); }
 
 // SceneMotion owns interpolation and matrices. No second timeline runs on the native side.
 const FRAME_FLOATS:usize=60;
+const SAIL_CROP:usize=58;
 struct Frame([f32;FRAME_FLOATS]);
 impl Frame {
     fn ratio(&self)->[f32;3]{self.0[0..3].try_into().unwrap()}
@@ -12,8 +13,21 @@ impl Frame {
     fn matrix(&self,offset:usize)->math::Mat{self.0[offset..offset+16].try_into().unwrap()}
 }
 
-const COPY_V: &str = "#version 300 es\nin vec3 a_position;in vec2 a_texCoord0;out vec2 uv;uniform vec2 crop;uniform float flip;void main(){gl_Position=vec4(a_position,1.);uv=(a_texCoord0-.5)*crop+.5;uv.y=mix(uv.y,1.-uv.y,flip);}";
+const COPY_V: &str = "#version 300 es\nin vec3 a_position;in vec2 a_texCoord0;out vec2 uv;uniform vec2 crop;uniform vec2 center;uniform float flip;void main(){gl_Position=vec4(a_position,1.);vec2 p=a_texCoord0-.5;p.y=mix(p.y,-p.y,flip);uv=p*crop+center;}";
 const COPY_F: &str = "#version 300 es\nprecision highp float;in vec2 uv;uniform sampler2D photo;out vec4 color;void main(){color=texture(photo,uv);}";
+const LENS_SOURCE_F: &str = "#version 300 es
+precision highp float;
+in vec2 uv;
+uniform sampler2D aodSource;
+uniform sampler2D homeSource;
+uniform float homeProgress;
+out vec4 color;
+void main() {
+    float distanceFromCenter = length(uv - 0.5);
+    float radius = mix(-0.06, 0.77, homeProgress);
+    float coverage = 1.0 - smoothstep(radius - 0.06, radius + 0.06, distanceFromCenter);
+    color = mix(texture(aodSource, uv), texture(homeSource, uv), coverage);
+}";
 
 unsafe fn program(base: &str) -> Result<Program, String> {
     let v = format!("shader/{base}_vertex.glsl");
@@ -26,11 +40,22 @@ unsafe fn program(base: &str) -> Result<Program, String> {
 #[derive(Clone,Copy,Default)]
 struct Image { id:u32, width:i32, height:i32 }
 
+#[derive(Default)]
+struct SailCache {
+    photo: Option<(u32, f32)>,
+    lock_effect: Option<[f32; 10]>,
+    home_effect: Option<[f32; 10]>,
+    blur: Option<(usize, f32)>,
+}
+
 struct Scene {
-    quad:Quad, copy:Program, lock_program:Program, aod_program:Program,
+    quad:Quad, copy:Program, lens_source:Option<Program>, lock_program:Program, aod_program:Program,
     home_program:Program, home_effect_program:Program, blend:Program, down:Program, gaussian:Program, up:Program,
-    targets:Vec<Target>, images:[Image;6], color:[f32;3], frame:Option<[f32;36]>, effects:Option<[f32;20]>, frame_crop:[f32;4],
+    targets:Vec<Target>, images:[Image;7], color:[f32;3], frame:Option<[f32;36]>, effects:Option<[f32;20]>, frame_crop:[f32;4],
     w:i32, h:i32, aod:i32, lock:i32, home:i32,
+    sail_crop:Option<[f32;6]>,
+    sail_cache: SailCache,
+    mode:i32,
 }
 
 impl Scene {
@@ -59,7 +84,8 @@ impl Scene {
                 .replace("finalColor = blendNormal(finalColor, u_first_color, videoColor.r);",
                     "vec3 rearColor=u_first_color;if(u_pair&&videoColor.r>0.0){vec2 rearUv=(u_frame_crop*u_rear_transform*vec3(v_snapshot_texCoord,1.0)).xy;rearColor=texture(u_frame_photo,rearUv).rgb;}finalColor=blendNormal(finalColor,rearColor,videoColor.r);")
                 .replace("vec3 contentColor = texture(u_photo, v_content_texCoord).rgb;",
-                    "vec3 contentColor=u_pair?frameColor:texture(u_photo,v_content_texCoord).rgb;");
+                    "vec3 contentColor=u_pair?frameColor:texture(u_photo,v_content_texCoord).rgb;")
+                ;
             Program::new(vertex,&fragment)?
         }else{program(aod_path)?};
         let home_path="photo/launcher/original/original";
@@ -71,19 +97,25 @@ impl Scene {
         };
         Ok(Self {
             quad:Quad::new(),copy:Program::new(COPY_V,COPY_F)?,lock_program:program(lock_path)?,
+            lens_source:if aod==0{Some(Program::new(COPY_V,LENS_SOURCE_F)?)}else{None},
             aod_program,home_program:program(home_path)?,home_effect_program:program(home_effect_path)?,blend:program(blend_path)?,
             down:program("blur/down_sample")?,gaussian:program("blur/gaussian")?,up:program("blur/up_sample")?,
-            targets,images:[Image::default();6],color:[0.15,0.27,0.32],frame:None,effects:None,frame_crop:[0.5,0.5,1.,0.],w,h,aod,lock,home,
+            targets,images:[Image::default();7],color:[0.15,0.27,0.32],frame:None,effects:None,frame_crop:[0.5,0.5,1.,0.],w,h,aod,lock,home,sail_crop:None,sail_cache:SailCache::default(),mode:0,
         })
     }
     fn copy(&mut self,input:u32,target:usize,aspect:f32,flip:bool) {
+        self.copy_crop(input,target,aspect,flip,[0.5,0.5,1.]);
+    }
+    fn copy_crop(&mut self,input:u32,target:usize,aspect:f32,flip:bool,[x,y,scale]:[f32;3]) {
         self.targets[target].bind();self.copy.bind();self.copy.texture("photo",0,input);
         let screen=self.w as f32/self.h as f32;
         let crop=if aspect>screen{[screen/aspect,1.]}else{[1.,aspect/screen]};
-        self.copy.v2("crop",crop[0],crop[1]);self.copy.f("flip",if flip{1.}else{0.});self.quad.draw();
+        self.copy.v2("center",x,y);self.copy.v2("crop",crop[0]*scale,crop[1]*scale);
+        self.copy.f("flip",if flip{1.}else{0.});self.quad.draw();
     }
     fn blurred(&mut self,input:u32,radius:f32,limit:f32)->u32 {
         if radius<2. { return input; }
+        self.sail_cache.blur = None;
         let(factor,weights,offsets)=blur::kernel_with_limit(radius,limit);let s=1./factor;
         let matrix=[s,0.,0.,0.,s,0.,(1.-s)/2.,(1.-s)/2.,1.];
         self.targets[4].bind();self.down.bind();self.down.f("u_scale",s);self.down.texture("u_photo",0,input);self.quad.draw();
@@ -97,9 +129,9 @@ impl Scene {
         self.targets[5].bind();self.up.bind();self.up.texture("u_photo",0,self.targets[4].texture);self.up.m3("u_texture_matrix",&matrix);self.quad.draw();
         self.targets[5].texture
     }
-    unsafe fn lock_pass(&mut self,frame:&Frame) {
+    unsafe fn lock_pass(&mut self,frame:&Frame,strength:f32) {
         if self.lock==6 {
-            self.gaussian_photo_pass(1);
+            self.gaussian_photo_pass(1,strength);
             return;
         }
         let effect=self.effect_values(frame,0);
@@ -109,7 +141,10 @@ impl Scene {
         p.v4("u_display_uv_rect",[0.,0.,1.,1.]);p.v3("u_color",self.color);
         if self.lock==1||self.lock==2 {
             let g=&effect;
-            p.f("u_tiling",g[0]);p.f("u_lineWidth",g[1]);p.f("u_lineOffset",g[2]);p.f("u_maskThreshold",g[3]);p.v2("u_offsetStrength",g[4],g[5]);p.f("u_lineFrequency",40.);p.f("u_lineAmplitude",0.045);
+            p.f("u_tiling", 1. + (g[0] - 1.) * strength);
+            p.f("u_lineWidth",g[1]);p.f("u_lineOffset",g[2]);p.f("u_maskThreshold",g[3]);
+            p.v2("u_offsetStrength", g[4] * strength, g[5] * strength);
+            p.f("u_lineFrequency",40.);p.f("u_lineAmplitude",0.045);
         } else if self.lock==3 {
             let gray=self.images[1];p.texture("u_grayTex",1,gray.id);p.texture("u_maskTex",2,self.images[2].id);
             p.v2("u_maskOffset",effect[8],effect[9]);p.f("u_minGray",effect[6]);p.f("u_maskThreshold",effect[7]);
@@ -117,19 +152,21 @@ impl Scene {
         }
         self.quad.draw();
     }
-    fn aod_pass(&mut self,frame:&Frame,decor:u32) {
+    unsafe fn aod_pass(&mut self,frame:&Frame,decor:u32,direct:bool) {
         if self.aod<0 {self.targets[2].bind();return;}
         if (1..=5).contains(&self.aod) {
             let Some(f)=self.frame else{self.targets[2].bind();return;};
-            let source=self.blurred(self.targets[1].texture,f[33],12.);
+            let image=self.images[5];
+            let source=if image.id==0 {self.blurred(self.targets[1].texture,f[33],12.)}else{self.targets[1].texture};
+            let frame_texture=if self.aod==1&&image.id!=0 {self.blurred(image.id,f[33],12.)}else{image.id};
             self.targets[2].bind();let p=&mut self.aod_program;p.bind();
             p.texture("u_photo",0,source);
             // Paired photos expand into the current screen's texture selection.
             let endpoint=if self.aod==1&&self.images[5].id!=0&&frame.ratio()[1]>0.{1}else{3};
             p.texture("u_launcher_effect",1,self.targets[endpoint].texture);
-            let image=self.images[5];p.i("u_pair",if self.aod==1&&image.id!=0{1}else{0});
+            p.i("u_pair",if self.aod==1&&image.id!=0{1}else{0});
             if image.id!=0{
-                p.texture("u_frame_photo",3,image.id);
+                p.texture("u_frame_photo",3,frame_texture);
                 // Square selection in original image coordinates. The front
                 // mask's photo width is 320/720 of the square mesh. Keep image
                 // aspect while its lower edge is covered by the paper border.
@@ -141,7 +178,8 @@ impl Scene {
                 p.m3("u_rear_transform",&frame_rear::matrix(f[34]));
             }
             p.texture("u_snapshot",2,self.images[0].id);p.texture("u_green_screen",2,self.images[0].id);
-            p.i("u_use_snapshot",1);p.f("u_photo_alpha",f[32]);p.v3("u_first_color",self.color);
+            let alpha=if self.aod==1&&image.id!=0 {f[32].min(sample_weight(frame))}else{f[32]};
+            p.i("u_use_snapshot",1);p.f("u_photo_alpha",alpha);p.v3("u_first_color",self.color);
             p.m4("u_modelMatrix",f[0..16].try_into().unwrap());
             p.m4("u_contentMatrix",f[16..32].try_into().unwrap());
             p.m4("u_video_transform",&math::ID);self.quad.draw();return;
@@ -151,8 +189,15 @@ impl Scene {
             p.texture("u_grayTex1",1,self.images[3].id);p.f("u_alpha1",frame.0[21]);self.quad.draw();return;
         }
         let l=frame.lens();
-        let source=self.blurred(self.targets[1].texture,l[0],12.);
-        self.targets[2].bind();let p=&mut self.aod_program;p.bind();p.texture("u_photo",0,source);p.texture("u_lens_decorator",1,decor);
+        let target=self.lens_input(frame);
+        let source=self.lens_blur(target,l[0]);
+        if direct {
+            glBindFramebuffer(0x8D40,0);
+            glViewport(0,0,self.w,self.h);
+        } else {
+            self.targets[2].bind();
+        }
+        let p=&mut self.aod_program;p.bind();p.texture("u_photo",0,source);p.texture("u_lens_decorator",1,decor);
         p.f("u_lens_scale",l[1]);p.f("u_zoom",1./(l[1].min(0.5)*4.));p.f("u_aspect_ratio",self.h as f32/self.w as f32);p.f("u_aspect_ratio_reciprocal",self.w as f32/self.h as f32);
         p.f("u_distortion",l[2]/l[1]);p.f("u_decorator_alpha",l[3]);p.v3("u_translation",[l[5],l[6],0.]);p.f("u_dark_strength",0.);
         p.f("u_ripple_radius",l[8]);p.f("u_ripple_boundary",0.12);
@@ -161,9 +206,60 @@ impl Scene {
         let matrix=math::mul(math::translate(0.,1.),math::mul(math::scale(1.,-1.),matrix));
         p.m4("u_texture_matrix",&matrix);p.m4("u_decorator_matrix",&frame.matrix(41));self.quad.draw();
     }
-    unsafe fn home_pass(&mut self,frame:&Frame) {
+    fn lens_blur(&mut self, target: usize, radius: f32) -> u32 {
+        if self.sail_cache.blur == Some((target, radius)) {
+            return self.targets[5].texture;
+        }
+        let input = self.targets[target].texture;
+        let source = self.blurred(input, radius, 12.);
+        if source != input && (target == 1 || target == 3) {
+            self.sail_cache.blur = Some((target, radius));
+        }
+        source
+    }
+    fn same_screen_source(&self) -> bool {
+        self.images[4].id == 0 && match self.home {
+            10 => self.lock == 6,
+            _ => self.lock == self.home - 6,
+        }
+    }
+    fn lens_input(&mut self, frame: &Frame) -> usize {
+        let [_, _, home_progress] = frame.ratio();
+        let reveal_home = self.lens_source.is_some() && !self.same_screen_source() && home_progress > 0.;
+        if reveal_home && home_progress >= 1. {
+            return 3;
+        }
+        let sample = self.images[6];
+        let weight=if self.aod==0 && sample.id!=0 {frame.0[SAIL_CROP].clamp(0.,1.)}else{0.};
+        let target=if weight>0. {
+            let crop=self.sail_crop.map_or([0.5,0.5,1.],|[x,y,zoom,lx,ly,lzoom]|{
+                [lx+(x-lx)*weight,ly+(y-ly)*weight,1./lzoom+(1./zoom-1./lzoom)*weight]
+            });
+            // The blur pass needs both of its scratch targets free.
+            let crop_target = if reveal_home { 2 } else { 0 };
+            self.copy_crop(sample.id,crop_target,sample.width as f32/sample.height as f32,true,crop);
+            crop_target
+        }else{1};
+        if !reveal_home {
+            return target;
+        }
+
+        // Reveal a distinct desktop texture inside the moving lens, before warping and blurring.
+        let Some(program) = &mut self.lens_source else { return target; };
+        self.targets[0].bind();
+        program.bind();
+        program.texture("aodSource",0,self.targets[target].texture);
+        program.texture("homeSource",1,self.targets[3].texture);
+        program.v2("crop",1.,1.);
+        program.v2("center",0.5,0.5);
+        program.f("flip",0.);
+        program.f("homeProgress",home_progress);
+        self.quad.draw();
+        0
+    }
+    unsafe fn home_pass(&mut self,frame:&Frame,strength:f32) {
         if self.home==10 {
-            self.gaussian_photo_pass(3);
+            self.gaussian_photo_pass(3,strength);
             return;
         }
         let effect=self.effect_values(frame,10);
@@ -175,7 +271,10 @@ impl Scene {
         let p=&mut self.home_effect_program;p.bind();p.texture("u_lockTex",0,self.targets[0].texture);p.texture("u_texture",0,self.targets[0].texture);
         p.v4("u_display_uv_rect",[0.,0.,1.,1.]);p.v3("u_color",self.color);
         if style==1||style==2 {
-            p.f("u_tiling",effect[0]);p.f("u_lineWidth",effect[1]);p.f("u_lineOffset",effect[2]);p.f("u_maskThreshold",effect[3]);p.v2("u_offsetStrength",effect[4],effect[5]);p.f("u_lineFrequency",40.);p.f("u_lineAmplitude",0.045);
+            p.f("u_tiling", 1. + (effect[0] - 1.) * strength);
+            p.f("u_lineWidth",effect[1]);p.f("u_lineOffset",effect[2]);p.f("u_maskThreshold",effect[3]);
+            p.v2("u_offsetStrength", effect[4] * strength, effect[5] * strength);
+            p.f("u_lineFrequency",40.);p.f("u_lineAmplitude",0.045);
         } else {
             let gray=self.images[1];p.texture("u_grayTex",1,gray.id);p.texture("u_maskTex",2,self.images[2].id);
             p.v2("u_maskOffset",effect[8],effect[9]);p.f("u_minGray",effect[6]);p.f("u_maskThreshold",effect[7]);p.v2("u_dudv",1./gray.width.max(1) as f32,1./gray.height.max(1) as f32);
@@ -186,32 +285,107 @@ impl Scene {
         if let Some(values)=self.effects {return values[offset..offset+10].try_into().unwrap();}
         let mut values=[0.;10];values[..8].copy_from_slice(&frame.0[13..21]);values[8..].copy_from_slice(&frame.0[23..25]);values
     }
-    fn gaussian_photo_pass(&mut self,target:usize) {
-        let radius=(self.w.min(self.h) as f32*0.048).max(2.);
+    fn gaussian_photo_pass(&mut self,target:usize,strength:f32) {
+        let radius=(self.w.min(self.h) as f32*0.048).max(2.)*strength;
         let texture=self.blurred(self.targets[0].texture,radius,12.);
         self.copy(texture,target,self.w as f32/self.h as f32,false);
     }
+    unsafe fn prepare_sail_sources(&mut self, photo: u32, aspect: f32, frame: &Frame, lock: bool, home: bool) {
+        if self.sail_cache.photo != Some((photo, aspect)) {
+            self.sail_cache = SailCache { photo: Some((photo, aspect)), ..SailCache::default() };
+        }
+        let lock_effect = if (1..=3).contains(&self.lock) { self.effect_values(frame, 0) } else { [0.; 10] };
+        let home_effect = if (7..=9).contains(&self.home) { self.effect_values(frame, 10) } else { [0.; 10] };
+        let draw_lock = lock && self.sail_cache.lock_effect != Some(lock_effect);
+        let draw_home = home && self.sail_cache.home_effect != Some(home_effect);
+        if draw_lock || draw_home {
+            self.sail_cache.blur = None;
+        }
+        let home_photo = self.images[4];
+        if draw_lock || (draw_home && home_photo.id == 0) {
+            self.copy(photo, 0, aspect, true);
+        }
+        if draw_lock {
+            self.lock_pass(frame,1.);
+            self.sail_cache.lock_effect = Some(lock_effect);
+        }
+        if draw_home {
+            if home_photo.id != 0 {
+                self.copy(home_photo.id, 0, home_photo.width as f32 / home_photo.height as f32, true);
+            }
+            self.home_pass(frame,1.);
+            self.sail_cache.home_effect = Some(home_effect);
+        }
+    }
+    fn awake_effect_pass(&self, [aod, lock, home]: [f32; 3]) -> Option<(bool, f32)> {
+        if self.mode == 0 || aod > 0. || lock <= 0. || home <= 0.
+            || self.images[4].id != 0 || !matches!(self.home, 7 | 8 | 10)
+            || !matches!(self.lock, 0 | 1 | 2 | 6) || self.same_screen_source()
+        {
+            return None;
+        }
+
+        let progress = home / (lock + home);
+        if self.lock == 0 {
+            return Some((true, progress));
+        }
+        // Different filters on one photo share an unfiltered midpoint. Only
+        // the current filter samples the photo, so edges never appear twice.
+        let use_home = progress >= 0.5;
+        let strength = (2. * progress - 1.).abs();
+        Some((use_home, strength * strength * (3. - 2. * strength)))
+    }
     unsafe fn draw(&mut self,photo:u32,decor:u32,aspect:f32,frame:&Frame) {
-        let l=frame.lens();
-        let ratio=frame.ratio();
-        let aod_visible=ratio[0]>0.;
+        let mut ratio=frame.ratio();
+        let lens_visible=self.aod==0&&(ratio[0]>0.||self.mode==0);
+        let aod_visible=ratio[0]>0.||lens_visible;
         let lock_visible=ratio[1]>0.||(aod_visible&&self.aod>=0);
         let home_visible=ratio[2]>0.;
-        if lock_visible||home_visible {self.copy(photo,0,aspect,true);}
-        if lock_visible{self.lock_pass(frame);}
-        if !(1..=5).contains(&self.aod)&&aod_visible{self.aod_pass(frame,decor);}
-        if home_visible||(1..=5).contains(&self.aod)&&aod_visible{
-            let home=if (1..=5).contains(&self.aod)&&self.images[5].id!=0{Image::default()}else{self.images[4]};
-            if home.id!=0{self.copy(home.id,0,home.width as f32/home.height as f32,true);}
-            self.home_pass(frame);
+        if let Some((use_home, strength)) = self.awake_effect_pass(ratio) {
+            self.copy(photo, 0, aspect, true);
+            self.sail_cache.blur = None;
+            if use_home {
+                self.home_pass(frame, strength);
+                self.sail_cache.home_effect = None;
+                ratio = [0.,0.,1.];
+            } else {
+                self.lock_pass(frame, strength);
+                self.sail_cache.lock_effect = None;
+                ratio = [0.,1.,0.];
+            }
+        } else if self.aod == 0 {
+            self.prepare_sail_sources(photo, aspect, frame, lock_visible,
+                home_visible && (!lens_visible || !self.same_screen_source()));
+        } else {
+            if lock_visible||home_visible {self.copy(photo,0,aspect,true);}
+            if lock_visible{self.lock_pass(frame,1.);}
+            if home_visible||(1..=5).contains(&self.aod)&&aod_visible{
+                let home=if (1..=5).contains(&self.aod)&&self.images[5].id!=0{Image::default()}else{self.images[4]};
+                if home.id!=0{self.copy(home.id,0,home.width as f32/home.height as f32,true);}
+                self.home_pass(frame,1.);
+            }
         }
-        if (1..=5).contains(&self.aod)&&aod_visible{self.aod_pass(frame,decor);}
+        // The lens is already the final opaque frame unless a tint must still be applied.
+        let direct = lens_visible && frame.0[57] <= 0.01;
+        if aod_visible{self.aod_pass(frame,decor,direct);}
+        if direct{return;}
         glBindFramebuffer(0x8D40,0);glViewport(0,0,self.w,self.h);self.blend.bind();
         self.blend.texture("u_aod_effect",0,self.targets[2].texture);self.blend.texture("u_lock_effect",1,self.targets[1].texture);self.blend.texture("u_launcher_effect",2,self.targets[3].texture);
         self.blend.v3("u_ratio",ratio);self.blend.f("u_dark_strength",frame.0[57]);self.blend.i("u_support_lock_launcher_blend",frame.0[58] as i32);
-        // Official blend samples top-origin textures; this frame graph uses bottom-origin FBOs.
-        self.blend.v2("u_translation",l[5],-l[6]);self.blend.f("u_lens_scale",l[1]);self.blend.f("u_aspect_ratio",self.h as f32/self.w as f32);self.quad.draw();
+        self.blend.i("u_use_lens",if lens_visible{1}else{0});
+        self.quad.draw();
     }
+}
+
+// Hand the expanding shape back to its normal texture before the screen changes.
+fn sample_weight(frame:&Frame)->f32 {
+    let t=((frame.ratio()[0]-0.35)/0.60).clamp(0.,1.);
+    t*t*(3.-2.*t)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_coloralive_NativeScene_sailCrop(_: *mut c_void,_:*mut c_void,handle:i64,x:f32,y:f32,zoom:f32,lx:f32,ly:f32,lzoom:f32) {
+    if handle!=0 {(*(handle as *mut Scene)).sail_crop=Some([x,y,zoom,lx,ly,lzoom]);}
 }
 
 #[no_mangle]
@@ -221,7 +395,11 @@ pub unsafe extern "system" fn Java_org_coloralive_NativeScene_create(_: *mut c_v
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_org_coloralive_NativeScene_texture(_: *mut c_void,_:*mut c_void,handle:i64,slot:i32,id:i32,w:i32,h:i32) {
-    if handle!=0 && (0..6).contains(&slot) && id>0 && w>0 && h>0 {(*(handle as *mut Scene)).images[slot as usize]=Image{id:id as u32,width:w,height:h};}
+    if handle!=0 && (0..7).contains(&slot) && id>0 && w>0 && h>0 {
+        let scene = &mut *(handle as *mut Scene);
+        scene.images[slot as usize]=Image{id:id as u32,width:w,height:h};
+        scene.sail_cache = SailCache::default();
+    }
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_org_coloralive_NativeScene_frameCrop(_: *mut c_void,_:*mut c_void,handle:i64,x:f32,y:f32,size:f32,angle:f32) {
@@ -260,7 +438,11 @@ pub unsafe extern "system" fn Java_org_coloralive_NativeScene_frame(env:*mut jni
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_org_coloralive_NativeScene_tint(_: *mut c_void,_:*mut c_void,handle:i64,color:i32) {
-    if handle!=0 {(*(handle as *mut Scene)).color=[((color>>16)&255) as f32/255.,((color>>8)&255) as f32/255.,(color&255) as f32/255.];}
+    if handle!=0 {
+        let scene = &mut *(handle as *mut Scene);
+        scene.color=[((color>>16)&255) as f32/255.,((color>>8)&255) as f32/255.,(color&255) as f32/255.];
+        scene.sail_cache = SailCache::default();
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn alive_scene_render(handle:i64,photo:i32,decor:i32,aspect:f32,values:*const f32,count:usize)->u8 {
@@ -273,12 +455,13 @@ pub unsafe extern "C" fn alive_scene_render(handle:i64,photo:i32,decor:i32,aspec
 
 #[cfg(target_os="android")]
 #[no_mangle]
-pub unsafe extern "system" fn Java_org_coloralive_NativeScene_render(env:*mut jni_sys::JNIEnv,_:jni_sys::jclass,handle:i64,photo:i32,decor:i32,aspect:f32,buffer:jni_sys::jobject)->u8 {
-    if env.is_null()||buffer.is_null(){return 0;}
+pub unsafe extern "system" fn Java_org_coloralive_NativeScene_render(env:*mut jni_sys::JNIEnv,_:jni_sys::jclass,handle:i64,photo:i32,decor:i32,aspect:f32,buffer:jni_sys::jobject,mode:i32)->u8 {
+    if env.is_null()||buffer.is_null()||handle==0||!(0..=2).contains(&mode){return 0;}
     let jni=&**env;
     let capacity=jni.GetDirectBufferCapacity.unwrap()(env,buffer);
     if capacity!=(FRAME_FLOATS*4) as i64{return 0;}
     let address=jni.GetDirectBufferAddress.unwrap()(env,buffer);
+    (*(handle as *mut Scene)).mode=mode;
     alive_scene_render(handle,photo,decor,aspect,address.cast(),FRAME_FLOATS)
 }
 #[no_mangle]

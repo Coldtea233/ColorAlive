@@ -6,8 +6,9 @@ final class NativeScene {
     static native void texture(long handle,int slot,int texture,int width,int height);
     static native void tint(long handle,int color);
     static native void frameCrop(long handle,float x,float y,float size,float angle);
+    static native void sailCrop(long handle,float x,float y,float zoom,float lockX,float lockY,float lockZoom);
     static native boolean frame(long handle,java.nio.ByteBuffer frame);
     static native boolean effects(long handle,java.nio.ByteBuffer effects);
-    static native boolean render(long handle,int photo,int decorator,float photoAspect,java.nio.ByteBuffer frame);
+    static native boolean render(long handle,int photo,int decorator,float photoAspect,java.nio.ByteBuffer frame,int mode);
     static native void destroy(long handle);
 }

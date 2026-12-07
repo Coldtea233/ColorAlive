@@ -14,6 +14,7 @@ final class FrameMotion {
     final float[] ratios=new float[3];
     final PhotoStyle style;
     private final float aspect;
+    private final float aodBlurRadius;
     private final int width,height;
     private final boolean paired;
     private int mode;
@@ -28,8 +29,13 @@ final class FrameMotion {
     private static final FloatProperty<FrameMotion>[] PROPERTIES=properties();
     FrameMotion(int width,int height,int scene){this(width,height,scene,false);}
     FrameMotion(int width,int height,int scene,boolean paired){this(width,height,scene,paired,PhotoStyle.get(1));}
-    FrameMotion(int width,int height,int scene,boolean paired,PhotoStyle style){this.width=width;this.height=height;this.paired=paired&&style.id==1;this.style=style;aspect=(float)height/width;mode=scene;System.arraycopy(state(scene),0,values,0,8);ratios[scene]=1;}
-    private float[] state(int scene){return scene==0?new float[]{style.blur,style.rotation,style.scale,style.content,anchorX,anchorY,0,1}:new float[]{0,0,2.35f,aspect/2.35f,0,0,style.endMicros,scene==1&&!paired?1:0};}
+    FrameMotion(int width,int height,int scene,boolean paired,PhotoStyle style){this(width,height,scene,paired,style,style.blur);}
+    FrameMotion(int width,int height,int scene,boolean paired,PhotoStyle style,float aodBlurRadius){
+        this.width=width;this.height=height;this.paired=paired&&style.id==1;this.style=style;
+        this.aodBlurRadius=aodBlurRadius;
+        aspect=(float)height/width;mode=scene;System.arraycopy(state(scene),0,values,0,8);ratios[scene]=1;
+    }
+    private float[] state(int scene){return scene==0?new float[]{aodBlurRadius,style.rotation,style.scale,style.content,anchorX,anchorY,0,1}:new float[]{0,0,2.35f,aspect/2.35f,0,0,style.endMicros,scene==1&&!paired?1:0};}
     @SuppressWarnings("unchecked") private static FloatProperty<FrameMotion>[] properties(){
         FloatProperty<FrameMotion>[] result=new FloatProperty[8];
         for(int i=0;i<8;i++){final int slot=i;result[i]=new FloatProperty<FrameMotion>("frameValue"+i){public Float get(FrameMotion m){return m.values[slot];}public void setValue(FrameMotion m,float v){m.values[slot]=slot==6?(long)v:v;}};}
@@ -86,6 +92,8 @@ final class FrameMotion {
     }
     void close(){if(animation!=null)animation.cancel();}
     void ratios(SceneMotion common){
+        // Outside AOD, let the common animator control the lock/home filter handoff.
+        if(common.awakeEffectHandoff())return;
         System.arraycopy(ratios,0,common.values,0,3);
         // The official chromakey shader explicitly provides this branch to avoid
         // a full-screen ghost when a third state interrupts an AOD transition.

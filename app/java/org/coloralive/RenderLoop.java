@@ -37,7 +37,7 @@ final class RenderLoop {
     private boolean framePosted;
     private long frameTime;
     private int photo,decorator,width,height,mode=1;
-    private int[] auxiliary=new int[6];
+    private int[] auxiliary=new int[7];
     private int homeWidth,homeHeight;
     private float aspect=1;
     private boolean visible=true;
@@ -121,7 +121,24 @@ final class RenderLoop {
             }
             else aodMotion.leave();
         }
-        mode=next;if(textureMotion!=null){textureMotion.change(next,animate);textureMotion.pause(next==0&&!renderingVisible());}if(motion!=null){if(frameMotion!=null){frameMotion.change(next,motion);if(!animate)frameMotion.finish();if(!renderingVisible())frameMotion.pause(true);}motion.change(next);if(!animate)motion.finish();if(!renderingVisible())motion.pause(true);}schedule();
+        mode=next;
+        if(textureMotion!=null){
+            // The native pass brings in the filter while keeping its glass pattern fixed.
+            boolean settleHiddenTexture=motion!=null&&motion.isAwakeEffectHandoff(next)&&motion.values[next]<=0;
+            textureMotion.change(next,animate,settleHiddenTexture);
+            textureMotion.pause(next==0&&!renderingVisible());
+        }
+        if(motion!=null){
+            if(frameMotion!=null){
+                frameMotion.change(next,motion);
+                if(!animate)frameMotion.finish();
+                if(!renderingVisible())frameMotion.pause(true);
+            }
+            motion.change(next);
+            if(!animate)motion.finish();
+            if(!renderingVisible())motion.pause(true);
+        }
+        schedule();
     });}
     private boolean renderingVisible(){return visible&&!backdropCovered;}
     void backdrop(boolean covered){handler.post(()->{if(preview||backdropCovered==covered)return;backdropCovered=covered;updateRenderActivity();});}
@@ -160,11 +177,12 @@ final class RenderLoop {
         SceneOptions requested=options;
         long nextRevision=active==null?-1:active.revision;
         pendingDecode=decoder.submit(()->{
-            Bitmap[] photos=new Bitmap[3];
+            Bitmap[] photos=new Bitmap[4];
             try{
                 photos[0]=decodePhoto(requested.photo);
                 if(requested.pairedFrame())photos[1]=decodePhoto(requested.framePhoto);
                 if(separateHome(requested))photos[2]=decodePhoto(requested.homePhoto);
+                if(requested.sail()&&!requested.sailSample.isEmpty())photos[3]=decodePhoto(sailTexture(requested));
                 if(handler.post(()->{
                     try{
                         if(!closed&&request==renderRequest&&
@@ -186,6 +204,11 @@ final class RenderLoop {
         return old.aod==next.aod&&old.lock==next.lock&&old.home==next.home&&old.color==next.color
                 &&old.followLock==next.followLock&&old.photo.equals(next.photo)&&old.homePhoto.equals(next.homePhoto)
                 &&old.framePair==next.framePair&&old.framePhoto.equals(next.framePhoto)
+                &&old.aodBlurRadius==next.aodBlurRadius
+                &&old.sailSample.equals(next.sailSample)
+                &&old.sailOriginal.equals(next.sailOriginal)
+                &&old.sailCropX==next.sailCropX&&old.sailCropY==next.sailCropY&&old.sailCropZoom==next.sailCropZoom
+                &&old.lockCropX==next.lockCropX&&old.lockCropY==next.lockCropY&&old.lockCropZoom==next.lockCropZoom
                 &&old.frameX==next.frameX&&old.frameY==next.frameY&&old.frameSize==next.frameSize&&old.frameAngle==next.frameAngle;
     }
     private void setSailOptions(SceneOptions options){
@@ -204,11 +227,12 @@ final class RenderLoop {
         int lock=options.lock,home=options.home;
         scene=NativeScene.create(width,height,mode,options.aod,lock,home);
         if(scene==0)throw new IllegalStateException("Native scene creation failed; see shader log");
-        motion=new SceneMotion(width,height,mode,PhotoStyle.supported(options.aod)?-1:options.aod,lock,home,false);
+        motion=new SceneMotion(width,height,mode,PhotoStyle.supported(options.aod)?-1:options.aod,lock,home,false,options.aodBlurRadius);
         textureMotion=new TextureMotion(width,height,mode,lock,home);
         if(PhotoStyle.supported(options.aod)){
             PhotoStyle style=PhotoStyle.get(options.aod);
-            frameMotion=new FrameMotion(width,height,mode,options.pairedFrame(),style);
+            frameMotion=new FrameMotion(width,height,mode,options.pairedFrame(),style,
+                    style.id==1?options.aodBlurRadius:style.blur);
             if(options.pairedFrame()){
                 auxiliary[5]=loadPhoto(options.framePhoto,false,photos==null?null:photos[1]);
                 NativeScene.texture(scene,5,auxiliary[5],homeWidth,homeHeight);
@@ -227,6 +251,14 @@ final class RenderLoop {
         applyAodRegion();
         choreographer=Choreographer.getInstance();pacer.reset();
         NativeScene.tint(scene,options.color);
+        if(options.sail()&&!options.sailSample.isEmpty()){
+            auxiliary[6]=loadPhoto(sailTexture(options),false,photos==null?null:photos[3]);
+            NativeScene.texture(scene,6,auxiliary[6],homeWidth,homeHeight);
+            if(sailTexture(options).equals(options.sailOriginal)){
+                NativeScene.sailCrop(scene,options.sailCropX,options.sailCropY,options.sailCropZoom,
+                    options.lockCropX,options.lockCropY,options.lockCropZoom);
+            }
+        }
         if(separateHome(options)){
             auxiliary[4]=loadPhoto(options.homePhoto,false,photos==null?null:photos[2]);NativeScene.texture(scene,4,auxiliary[4],homeWidth,homeHeight);
         }
@@ -247,7 +279,7 @@ final class RenderLoop {
         FrameMotion oldFrame=frameMotion;
         MaskFrames oldMasks=masks;
         SceneOptions oldOptions=renderedOptions;
-        scene=0;photo=0;auxiliary=new int[6];motion=null;textureMotion=null;
+        scene=0;photo=0;auxiliary=new int[7];motion=null;textureMotion=null;
         frameMotion=null;masks=null;
         try{
             photo=loadPhoto(options.photo,true,photos[0]);
@@ -298,6 +330,10 @@ final class RenderLoop {
         EGL14.eglSwapInterval(display,1);photo=loadPhoto(options.photo,true,null);
         try(InputStream in=context.getAssets().open("shader/photo/aod/lensPhoto/lens_decorator.png")){Bitmap b=BitmapFactory.decodeStream(in);if(b==null)throw new IOException("Invalid decorator");decorator=upload(b);b.recycle();}
         createScene(options,null);revision=active==null?-1:active.revision;
+    }
+    private String sailTexture(SceneOptions options){
+        return !options.sailOriginal.isEmpty()&&new File(context.getFilesDir(),options.sailOriginal).isFile()
+            ?options.sailOriginal:options.sailSample;
     }
     private Bitmap decodePhoto(String name)throws IOException{
         File file=new File(context.getFilesDir(),name);Bitmap bitmap=null;
@@ -353,7 +389,7 @@ final class RenderLoop {
             boolean moving=textureMotion.active()||motion.transitionActive()||(frameMotion!=null?frameMotion.active():mode==0&&renderedOptions.sail()&&(!braking||aodMotion.running(time)));
             if(pacer.due(time)||!moving){
                 if(!NativeScene.effects(scene,frameMotion==null?textureMotion.packet():frameSample.textures))throw new IllegalStateException("Invalid texture effect packet");
-                if(!NativeScene.render(scene,photo,decorator,aspect,frameMotion==null?motion.packet():frameSample.base))throw new IllegalStateException("Invalid native frame packet");
+                if(!NativeScene.render(scene,photo,decorator,aspect,frameMotion==null?motion.packet():frameSample.base,mode))throw new IllegalStateException("Invalid native frame packet");
                 if(!EGL14.eglSwapBuffers(display,window))throw new IllegalStateException("EGL swap error "+EGL14.eglGetError());
                 // The AOD scene event can arrive while the display is dark or the lens is still collapsing.
                 if (braking && motion.values[0] >= .9f && aodMotion.begin(System.nanoTime()) && !preview) {

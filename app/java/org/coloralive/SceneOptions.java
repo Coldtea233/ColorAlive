@@ -7,7 +7,10 @@ import org.json.JSONObject;
 final class SceneOptions {
     static final String APPLIED="scene", DRAFT="scene.preview";
     final int aod,lock,home,color;
-    final String photo,homePhoto,framePhoto;
+    final float aodBlurRadius;
+    final String photo,homePhoto,framePhoto,sailSample;
+    final String sailOriginal;
+    final float sailCropX,sailCropY,sailCropZoom,lockCropX,lockCropY,lockCropZoom;
     static final String SAIL_OFFSET = "sail_offset";
     static final String SAIL_OFFSET_OVERRIDE = "sail_offset_override";
     static final String AOD_POSITIONS = "aod_position_overrides";
@@ -34,6 +37,9 @@ final class SceneOptions {
         int a=config.optInt("aod",0),l=config.optInt("lock",2),h=config.optInt("home",6);
         sailContinuousAod=config.optBoolean("sail_continuous_aod",false);
         aod=a==-1||a==0||PhotoStyle.supported(a)||a==101?a:0;
+        aodBlurRadius=aod==0||aod==1
+            ?finite((float)config.optDouble(aod==0?"sail_blur_radius":"frame_blur_radius",aod==0?22:0),0,64,aod==0?22:0)
+            :0;
         sailOffset=positionY(config, 0, globalOffset);
         sailX=positionX(config, 0, globalX);
         this.frameOffsetX=positionX(config, aod, frameOffsetX);
@@ -49,6 +55,16 @@ final class SceneOptions {
         framePair=config.optBoolean("frame_pair",true);
         name=config.optString("frame_photo",photo);
         framePhoto=name!=null&&name.matches("[A-Za-z0-9._-]+")&&!name.equals(".")&&!name.equals("..")?name:photo;
+        name=config.optString("sail_sample","");
+        sailSample=name.matches("library-crop-[A-Za-z0-9._-]+")?name:"";
+        String source=config.optString("sail_sample_source","");
+        sailOriginal=source.matches("library-source-[A-Za-z0-9._-]+")&&source.equals(config.optString("photo_source"))?source:"";
+        sailCropX=finite((float)config.optDouble("sail_sample_x",.5),0,1,.5f);
+        sailCropY=finite((float)config.optDouble("sail_sample_y",.5),0,1,.5f);
+        sailCropZoom=finite((float)config.optDouble("sail_sample_zoom",1),1,8,1);
+        lockCropX=finite((float)config.optDouble("photo_x",.5),0,1,.5f);
+        lockCropY=finite((float)config.optDouble("photo_y",.5),0,1,.5f);
+        lockCropZoom=finite((float)config.optDouble("photo_zoom",1),1,8,1);
         frameX=finite((float)config.optDouble("frame_x",.5),0,1,.5f);
         frameY=finite((float)config.optDouble("frame_y",.5),0,1,.5f);
         frameSize=finite((float)config.optDouble("frame_size",1),.05f,1,1);

@@ -52,17 +52,13 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
@@ -77,8 +73,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -93,6 +89,9 @@ import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.CouiDialogDefaults
 import com.itos.coui.dialog.CouiSingleChoiceItem
 import com.itos.coui.backdrop.couiBackdrop
+import com.itos.coui.backdrop.rememberCouiBackdrop
+import com.itos.coui.backdrop.drawCouiBackdrop
+import com.itos.coui.scroll.couiVerticalScroll
 import java.io.IOException
 import com.itos.coui.effect.couiButtonFeedback
 import com.itos.coui.icons.CouiIcons
@@ -114,6 +113,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.abs
 
 class HomeActivity : ComponentActivity() {
@@ -171,6 +171,7 @@ class HomeActivity : ComponentActivity() {
                 put("${cropRole}_zoom", data.getFloatExtra("zoom", 1f).toDouble())
                 if (cropRole == "photo") put("thumbnail", thumb)
                 if (cropRole == "home_photo") put("home_follow_lock", false)
+                if (cropRole == "frame_photo") put("frame_pair", true)
             }
             draft = current.copy(config = config)
         }
@@ -178,6 +179,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ensurePositionPreviewWallpaper()
         enableEdgeToEdge()
         val state = savedInstanceState
         if (state != null) {
@@ -193,9 +195,10 @@ class HomeActivity : ComponentActivity() {
             }
         }
         setContent {
+            val selectedTab = rememberSaveable { mutableIntStateOf(0) }
             ColorAliveTheme(this) {
-                if (materialUi) Page(Modifier)
-                else ProvideCouiMenuBackdrop { windowSource -> Page(windowSource) }
+                if (materialUi) Page(Modifier, selectedTab)
+                else ProvideCouiMenuBackdrop { windowSource -> Page(windowSource, selectedTab) }
             }
         }
         lifecycleScope.launch {
@@ -315,6 +318,22 @@ class HomeActivity : ComponentActivity() {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "没有可打开链接的应用", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openProjectInBrowser() {
+        val genericWeb = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val flags = android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+        val defaultBrowser = packageManager.resolveActivity(genericWeb, flags)?.activityInfo?.packageName
+            ?.takeIf { name -> packageManager.queryIntentActivities(genericWeb, flags)
+                .any { it.activityInfo.packageName == name } }
+        val project = Intent(genericWeb).setData(Uri.parse(ProjectUpdates.project))
+        try {
+            if (defaultBrowser != null) startActivity(project.setPackage(defaultBrowser))
+            else startActivity(Intent.createChooser(project, "选择浏览器"))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "没有可打开链接的浏览器", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -494,9 +513,13 @@ class HomeActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Page(windowSource: Modifier) {
-        var tab by rememberSaveable { mutableIntStateOf(0) }
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun Page(windowSource: Modifier, selectedTab: MutableIntState) {
+        var tab by selectedTab
+        var newWallpaperToReveal by rememberSaveable { mutableStateOf<Long?>(null) }
         val tabs = rememberSaveableStateHolder()
+        var showingReferences by rememberSaveable { mutableStateOf(false) }
+        val referencesOpen = tab == 2 && showingReferences
         var layout by remember { mutableStateOf(LibraryLayout.fromPreference(appearance.getString("library_layout", null))) }
         var editingAodStyle by rememberSaveable { mutableStateOf<Int?>(null) }
         var editingWallpaperPosition by rememberSaveable { mutableStateOf(false) }
@@ -590,6 +613,25 @@ class HomeActivity : ComponentActivity() {
         }
         val positionStyle = if (editor != null && editingWallpaperPosition) editor.config.optInt("aod", 0)
             else editingAodStyle.takeIf { tab == 1 && editor == null }
+        val settingsScrollBehavior = if (materialUi && editor == null && !sorting && tab == 1 && positionStyle == null) {
+            TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+        } else null
+        val pageBackdrop = if (materialUi) rememberCouiBackdrop() else null
+        var libraryScrolled by remember(layout, tab) { mutableStateOf(false) }
+        val barTint = if (materialUi) MaterialTheme.colorScheme.surface.copy(alpha = .72f) else Color.Unspecified
+        val backdropBase = uiBackground
+        val drawBarSample: androidx.compose.ui.graphics.drawscope.DrawScope.(
+            androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit,
+        ) -> Unit = { sample ->
+            // Pad beyond the viewport with opaque color before blurring the page.
+            val overscan = 112.dp.toPx()
+            drawRect(
+                backdropBase,
+                topLeft = androidx.compose.ui.geometry.Offset(-overscan, -overscan),
+                size = androidx.compose.ui.geometry.Size(size.width + 2 * overscan, size.height + 2 * overscan),
+            )
+            sample()
+        }
         fun closePositionEditor() {
             if (editor != null) editingWallpaperPosition = false else editingAodStyle = null
         }
@@ -600,10 +642,15 @@ class HomeActivity : ComponentActivity() {
                 if (!busy) draft = null
             } else if (sorting) {
                 closeSort()
+            } else if (referencesOpen) {
+                showingReferences = false
             } else tab = 0
         }
         Scaffold(
-            modifier = Modifier.fillMaxSize().then(windowSource),
+            modifier = Modifier.fillMaxSize().then(windowSource).then(
+                if (settingsScrollBehavior != null) Modifier.nestedScroll(settingsScrollBehavior.nestedScrollConnection)
+                else Modifier,
+            ),
             containerColor = uiBackground,
             topBar = {
                 if (positionStyle != null) {
@@ -651,14 +698,24 @@ class HomeActivity : ComponentActivity() {
                             }
                         },
                     )
-                } else if (materialUi && editor == null && tab == 0) {
-                    Column(Modifier.fillMaxWidth().statusBarsPadding().background(MaterialTheme.colorScheme.surface)) {
+                } else if (editor == null && referencesOpen) {
+                    ReferencesTopBar(onBack = { showingReferences = false })
+                } else if (pageBackdrop != null && editor == null && tab == 0) {
+                    val shade = if (LocalAppDarkMode.current) .16f else .05f
+                    val frost = if (libraryScrolled) Modifier.drawCouiBackdrop(
+                        pageBackdrop,
+                        shape = { androidx.compose.ui.graphics.RectangleShape },
+                        effects = { blur(56.dp.toPx()); this.padding = 112.dp.toPx() },
+                        onDrawBackdrop = drawBarSample,
+                        onDrawSurface = { drawRect(barTint); drawRect(Color.Black.copy(alpha = shade)) },
+                    ) else Modifier
+                    Column(Modifier.fillMaxWidth().then(frost).statusBarsPadding()) {
                         LibraryHeader(canHideActivation && hideActivation,
                             onSort = { freezeLibraryPadding(libraryPadding); sorting = true },
                             onRestart = { confirmRestart = true })
                     }
-                } else if (materialUi && editor == null && tab == 1) {
-                    MaterialSettingsHeader()
+                } else if (settingsScrollBehavior != null) {
+                    MaterialSettingsHeader(settingsScrollBehavior)
                 } else if (editor == null && tab == 0) {
                     TopAppBarSurface(
                         Modifier.fillMaxWidth(),
@@ -700,7 +757,8 @@ class HomeActivity : ComponentActivity() {
                                 enabled = editor.name.isNotBlank() && !busy, text = true,
                                 onClick = {
                                     runWork {
-                                        withContext(Dispatchers.IO) { store.save(editor.id, editor.name, editor.config) }
+                                        val savedId = withContext(Dispatchers.IO) { store.save(editor.id, editor.name, editor.config) }
+                                        if (editor.id == 0L) newWallpaperToReveal = savedId
                                         draft = null
                                         refresh()
                                     }
@@ -714,10 +772,19 @@ class HomeActivity : ComponentActivity() {
                 if (materialUi && editor == null && !sorting && tab == 0) MaterialAddButton { pickPhoto("photo") }
             },
             bottomBar = {
-                if (editor == null && !sorting) HomeNavigation(
+                if (editor == null && !sorting && !referencesOpen) HomeNavigation(
                     selected = tab,
                     showAdd = tab == 0,
                     onAdd = { pickPhoto("photo") },
+                    materialBackdrop = pageBackdrop?.let { backdrop ->
+                        Modifier.drawCouiBackdrop(
+                            backdrop,
+                            shape = { androidx.compose.ui.graphics.RectangleShape },
+                            effects = { blur(56.dp.toPx()); this.padding = 112.dp.toPx() },
+                            onDrawBackdrop = drawBarSample,
+                            onDrawSurface = { drawRect(barTint) },
+                        )
+                    },
                     onSelection = {
                         if (tab != it) editingAodStyle = null
                         tab = it
@@ -729,7 +796,11 @@ class HomeActivity : ComponentActivity() {
             if (destination.isHome && tab == 0) SideEffect { libraryPadding = padding }
             AnimatedContent(
                 targetState = destination,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(
+                    if (pageBackdrop != null && destination.isHome) {
+                        Modifier.couiBackdrop(pageBackdrop).background(uiBackground)
+                    } else Modifier,
+                ),
                 contentKey = { it.editor?.id ?: it.sorting },
                 transitionSpec = {
                     val duration = 280
@@ -806,13 +877,16 @@ class HomeActivity : ComponentActivity() {
                         }
                     },
                 )
-            } else tabs.SaveableStateProvider(tab) {
+            } else tabs.SaveableStateProvider(if (referencesOpen) "references" else tab) {
                 when (tab) {
                     0 -> key(layout) {
                         WallpaperGallery(
                             layout, if (destination.isHome) padding else outgoingLibraryPadding ?: padding,
                             gallery, active?.id, busy || pendingPicker != 0L,
                             onApply = { applyEntry(it) },
+                            onScrolledChange = { libraryScrolled = it },
+                            revealId = newWallpaperToReveal.takeIf { destination.isHome },
+                            onRevealed = { id -> if (newWallpaperToReveal == id) newWallpaperToReveal = null },
                             onEdit = { id ->
                                 if (!busy) entries.firstOrNull { it.id == id }?.let {
                                     freezeLibraryPadding(padding)
@@ -827,8 +901,7 @@ class HomeActivity : ComponentActivity() {
                             style = positionStyle,
                             initialX = active?.positionX(positionStyle) ?: 0f,
                             initialY = active?.positionY(positionStyle) ?: 0f,
-                            wallpaper = entries.firstOrNull { it.id == active?.id }?.config
-                                ?: entries.firstOrNull()?.config ?: JSONObject(),
+                            wallpaper = active?.takeIf { it.id != 0L }?.config,
                             running = foreground,
                             saving = busy,
                             snap = snapAodPosition,
@@ -854,6 +927,7 @@ class HomeActivity : ComponentActivity() {
                         onChooseTheme = {
                             themeMode = it
                             appearance.edit().putString(ThemeMode.KEY, it.name).apply()
+                            it.applyToLaunchWindow(this@HomeActivity)
                         },
                         onChooseUiStyle = {
                             uiStyle = it
@@ -871,9 +945,13 @@ class HomeActivity : ComponentActivity() {
                         },
                         onEditAodPosition = { editingAodStyle = it },
                     )
-                    2 -> AboutPage(
+                    2 -> if (referencesOpen) {
+                        ReferencesPage(padding, onOpen = ::openLink)
+                    } else AboutPage(
                         padding, version, checkingUpdate, onOpen = ::openLink,
                         onOpenBilibili = ::openBilibiliProfile,
+                        onOpenProject = ::openProjectInBrowser,
+                        onOpenReferences = { showingReferences = true },
                         onCheck = {
                             if (!checkingUpdate) {
                                 checkingUpdate = true
@@ -948,7 +1026,7 @@ class HomeActivity : ComponentActivity() {
             selectedValue = modeValue, onDismissRequest = { modeVisible = false },
             onItemSelected = { modeValue = it; update(modeKey, it); modeVisible = false },
         )
-        AodEffectPicker(aodPickerVisible, modeValue) {
+        AodEffectPicker(aodPickerVisible, modeValue, editor?.config, active, foreground) {
             modeValue = it
             update("aod", it)
             aodPickerVisible.value = false
@@ -1036,13 +1114,19 @@ class HomeActivity : ComponentActivity() {
                 androidx.compose.material3.Icon(
                     if (activated) Icons.Filled.CheckCircle else Icons.Outlined.Warning,
                     null, Modifier.size(16.dp),
-                    tint = if (activated) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    tint = if (!activated) MaterialTheme.colorScheme.error
+                    else if (LocalAppDarkMode.current) MaterialTheme.colorScheme.primary
+                    else androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.primary, Color.Black, .16f),
                 )
             } else Image(
                 painter = painterResource(if (activated) R.drawable.ic_status_circle_check else R.drawable.ic_status_circle_x),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
-                colorFilter = ColorFilter.tint(if (activated) Color(0xFF91E678) else Color(0xFFE3674F)),
+                colorFilter = ColorFilter.tint(when {
+                    !activated -> Color(0xFFE3674F)
+                    LocalAppDarkMode.current -> Color(0xFF91E678)
+                    else -> Color(0xFF448A36)
+                }),
             )
             Text(text = label, kind = CouiTextKind.ItemSummary, color = color)
         }
@@ -1064,17 +1148,20 @@ class HomeActivity : ComponentActivity() {
         onHideActivationChange: (Boolean) -> Unit,
         onEditAodPosition: (Int) -> Unit,
     ) {
-        Column(pageScroll(padding)) {
+        val scroll = rememberScrollState()
+        val modifier = if (materialUi) Modifier.fillMaxSize()
+            .padding(top = padding.calculateTopPadding()).consumeWindowInsets(padding)
+            .styleScroll(scroll).padding(bottom = padding.calculateBottomPadding() + 20.dp) else pageScroll(padding)
+        Column(modifier) {
             Group {
                 SettingsMenuRow("主页显示模式", LibraryLayout.entries, layout, LibraryLayout::label, onChooseLayout,
-                    Icons.Outlined.Home, first = true)
+                    first = true)
                 Divider()
                 Item(
-                    modifier = Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp),
+                    modifier = if (materialUi) Modifier else Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp),
                     contentPadding = PaddingValues(start = CouiPageDefaults.rowPadding, end = CouiPageDefaults.rowPadding,
                         top = 2.dp, bottom = 4.dp),
                     last = true,
-                    icon = if (materialUi) ({ MaterialRowIcon(Icons.Outlined.Info) }) else null,
                     title = {
                         val tint = if (materialUi) {
                             MaterialTheme.colorScheme.onSurface.copy(alpha = if (canHideActivation) 1f else .38f)
@@ -1096,14 +1183,13 @@ class HomeActivity : ComponentActivity() {
             }
             Group(title = "外观") {
                 SettingsMenuRow("主题模式", ThemeMode.entries, themeMode, ThemeMode::label, onChooseTheme,
-                    Icons.Outlined.DateRange, first = true)
+                    first = true)
                 Divider()
-                SettingsMenuRow("界面风格", UiStyle.entries, uiStyle, UiStyle::label, onChooseUiStyle, Icons.Outlined.Settings)
+                SettingsMenuRow("界面风格", UiStyle.entries, uiStyle, UiStyle::label, onChooseUiStyle)
                 Divider()
                 Item(
                     contentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = 2.dp),
                     last = true,
-                    icon = if (materialUi) ({ MaterialRowIcon(Icons.Outlined.Star) }) else null,
                     title = { Text(text = "莫奈取色", kind = CouiTextKind.ItemTitle) },
                     trailing = { Switch(checked = monet, onCheckedChange = onMonetChange) },
                 )
@@ -1115,7 +1201,6 @@ class HomeActivity : ComponentActivity() {
                     val x = active?.positionX(style) ?: 0f
                     val y = active?.positionY(style) ?: 0f
                     EditorRow("${title}位置", first = index == 0, last = index == styles.lastIndex, compact = true,
-                        materialIcon = Icons.Outlined.LocationOn,
                         onClick = { onEditAodPosition(style) }, trailing = {
                             ValueChevron(if (x == 0f && y == 0f) "默认" else "${Math.round(x * 100)}%, ${Math.round(y * 100)}%")
                         })
@@ -1131,7 +1216,6 @@ class HomeActivity : ComponentActivity() {
         selected: T,
         label: (T) -> String,
         onSelect: (T) -> Unit,
-        icon: androidx.compose.ui.graphics.vector.ImageVector,
         first: Boolean = false,
     ) {
         var expanded by remember { mutableStateOf(false) }
@@ -1139,7 +1223,6 @@ class HomeActivity : ComponentActivity() {
             Item(
                 title = { androidx.compose.material3.Text(title, style = MaterialTheme.typography.bodyLarge) },
                 first = first,
-                icon = { MaterialRowIcon(icon) },
                 trailing = {
                     MaterialChoiceButton(label(selected), choices, selected, label, onSelect)
                 },
@@ -1186,7 +1269,7 @@ class HomeActivity : ComponentActivity() {
         style: Int,
         initialX: Float,
         initialY: Float,
-        wallpaper: JSONObject,
+        wallpaper: JSONObject?,
         running: Boolean,
         saving: Boolean,
         snap: Boolean,
@@ -1198,8 +1281,9 @@ class HomeActivity : ComponentActivity() {
             if (!saving) position = Offset(initialX, initialY)
         }
         val anchorY = AodPosition.DEFAULT_ANCHOR_Y
-        val config = remember(wallpaper.toString()) {
-            JSONObject(wallpaper.toString()).apply {
+        val config = remember(wallpaper?.toString(), style) {
+            (wallpaper?.let { JSONObject(it.toString()) }
+                ?: JSONObject().put("photo", POSITION_PREVIEW_WALLPAPER)).apply {
                 put("aod", style)
                 put(SceneOptions.SAIL_OFFSET_OVERRIDE, false)
                 remove(SceneOptions.AOD_POSITIONS)
@@ -1208,7 +1292,7 @@ class HomeActivity : ComponentActivity() {
         val options = remember(config) { SceneOptions(config, anchorY, 0f, 0f, anchorY) }
         val screenHeight = LocalConfiguration.current.screenHeightDp.dp
         val previewHeight = (screenHeight * .52f).coerceIn(250.dp, 560.dp)
-        val previewWidth = previewHeight * .46f
+        val previewWidth = previewHeight * AOD_PREVIEW_ASPECT_RATIO
         val label = rememberUpdatedState(onSave)
         var dragging by remember { mutableStateOf(false) }
         var snappingX by remember { mutableStateOf(false) }
@@ -1262,13 +1346,13 @@ class HomeActivity : ComponentActivity() {
                     }
                     .semantics { contentDescription = "息屏位置预览，可拖动调整" },
             ) {
+                val previewModifier = Modifier.fillMaxSize().graphicsLayer {
+                    translationX = position.x * size.width
+                    translationY = -AodPosition.resolveY(anchorY, position.y) * size.height
+                }
                 AndroidView(
                     factory = { LibraryPreview(it, 0) },
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                        // The centered texture can move at UI frame rate independently of the preview renderer.
-                        translationX = position.x * size.width
-                        translationY = -AodPosition.resolveY(anchorY, position.y) * size.height
-                    },
+                    modifier = previewModifier,
                     onRelease = { it.stop() },
                     update = { it.bind(options, running) },
                 )
@@ -1284,11 +1368,11 @@ class HomeActivity : ComponentActivity() {
             }
             AodPositionValue { position }
             Group {
-                EditorRow("居中吸附", first = true, compact = true, materialIcon = Icons.Outlined.LocationOn, trailing = {
+                EditorRow("居中吸附", first = true, compact = true, trailing = {
                     Switch(checked = snap, onCheckedChange = onSnapChange)
                 })
                 Divider()
-                EditorRow("恢复默认位置", last = true, compact = true, materialIcon = Icons.Filled.Refresh,
+                EditorRow("恢复默认位置", last = true, compact = true,
                     onClick = {
                         position = Offset.Zero
                         onSave(0f, 0f)
@@ -1311,9 +1395,12 @@ class HomeActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun pageScroll(padding: PaddingValues, viewport: Modifier = Modifier) = Modifier.fillMaxSize().then(viewport)
-        .styleScroll(rememberScrollState()).padding(padding).consumeWindowInsets(padding)
-        .padding(bottom = 20.dp)
+    private fun pageScroll(padding: PaddingValues, bounce: Boolean = false): Modifier {
+        val state = rememberScrollState()
+        val viewport = Modifier.fillMaxSize()
+        val scrolling = if (bounce) viewport.couiVerticalScroll(state) else viewport.styleScroll(state)
+        return scrolling.padding(padding).consumeWindowInsets(padding).padding(bottom = 20.dp)
+    }
 
     @Composable
     private fun Editor(
@@ -1330,7 +1417,7 @@ class HomeActivity : ComponentActivity() {
         val positionSettings = active
         val options = remember(editor.config, positionSettings) { positionSettings?.optionsFor(editor.config) ?: SceneOptions(editor.config) }
         val canApply = editor.name.isNotBlank() && !busy && pendingPicker == 0L
-        Column(pageScroll(padding)) {
+        Column(pageScroll(padding, bounce = true)) {
             PreviewRow(options, foreground, onChooseMode)
             if (applyBelowPreview && apply != null && entry != null) {
                 WaterfallEditorApplyButton(
@@ -1378,15 +1465,62 @@ class HomeActivity : ComponentActivity() {
                 if (AodPosition.adjustable(options.aod)) Group(title = "息屏") {
                     val style = options.aod
                     val independent = SceneOptions.hasPositionOverride(editor.config, style)
-                    EditorRow("独立位置", first = true, last = !independent && !options.sail(), trailing = {
+                    val sampleRole = when (style) {
+                        0 -> "sail_sample"
+                        1 -> "frame_photo"
+                        else -> null
+                    }
+                    val sampleSource = sampleRole?.let {
+                        editor.config.optString("${it}_source").ifEmpty { editor.config.optString("photo_source") }
+                    }.orEmpty()
+                    val canCropSample = sampleRole != null && sampleSource.isNotEmpty()
+                    EditorRow("独立位置", first = true, last = !independent && sampleRole == null, trailing = {
                         Switch(checked = independent, onCheckedChange = { enabled ->
                             updateWallpaperPosition(style, enabled)
                         })
                     })
                     if (independent) {
                         Divider()
-                        EditorRow("调整独立位置", last = !options.sail(), onClick = onEditPosition, trailing = {
+                        EditorRow("调整独立位置", last = sampleRole == null, onClick = onEditPosition, trailing = {
                             ValueChevron()
+                        })
+                    }
+                    if (sampleRole != null && canCropSample) {
+                        Divider()
+                        EditorRow("取样区域", onClick = {
+                            cropRole = sampleRole
+                            openCrop(sampleSource, editor.config, editor.config.optString("${sampleRole}_source") == sampleSource)
+                        }, trailing = { ValueChevron() })
+                    }
+                    if (sampleRole != null) {
+                        Divider()
+                        var radius by remember(editor.id, style, options.aodBlurRadius) {
+                            mutableFloatStateOf(options.aodBlurRadius)
+                        }
+                        val onChange: (Float) -> Unit = { radius = it }
+                        val onFinish: () -> Unit = {
+                            val value = kotlin.math.round(radius).toInt()
+                            radius = value.toFloat()
+                            update(if (style == 0) "sail_blur_radius" else "frame_blur_radius", value)
+                        }
+                        Item(last = !options.sail(), contentPadding = PaddingValues(
+                            horizontal = CouiPageDefaults.rowPadding, vertical = 6.dp,
+                        ), title = {
+                            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("模糊半径", kind = CouiTextKind.ItemTitle)
+                                    Text("${kotlin.math.round(radius).toInt()} px", kind = CouiTextKind.ItemValue)
+                                }
+                                val slider = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .semantics { contentDescription = "模糊半径" }
+                                if (materialUi) androidx.compose.material3.Slider(
+                                    value = radius, onValueChange = onChange, modifier = slider,
+                                    valueRange = 0f..64f, onValueChangeFinished = onFinish,
+                                ) else com.itos.coui.slider.Slider(
+                                    modifier = slider, value = radius, onValueChange = onChange,
+                                    valueRange = 0f..64f, onValueChangeFinished = onFinish,
+                                )
+                            }
                         })
                     }
                     if (options.sail()) {
@@ -1435,7 +1569,6 @@ class HomeActivity : ComponentActivity() {
     @Composable
     private fun EditorRow(
         label: String, first: Boolean = false, last: Boolean = false, compact: Boolean = false,
-        materialIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
         onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {},
     ) {
         val vertical = if (compact) 4.dp else CouiPageDefaults.contentPadding
@@ -1447,7 +1580,6 @@ class HomeActivity : ComponentActivity() {
             contentPadding = PaddingValues(start = horizontal, top = top, end = horizontal, bottom = bottom),
             first = first,
             last = last,
-            icon = if (materialUi && materialIcon != null) ({ MaterialRowIcon(materialIcon) }) else null,
             title = { Text(text = label, kind = CouiTextKind.ItemTitle) },
             onClick = onClick,
             trailing = trailing,
@@ -1495,7 +1627,14 @@ class HomeActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun AodEffectPicker(visible: MutableState<Boolean>, selected: Int?, onSelect: (Int) -> Unit) {
+    private fun AodEffectPicker(
+        visible: MutableState<Boolean>,
+        selected: Int?,
+        wallpaper: JSONObject?,
+        positionSettings: WallpaperStore.Active?,
+        running: Boolean,
+        onSelect: (Int) -> Unit,
+    ) {
         val effects = remember { modes("aod") }
         val selectedIndex = effects.indexOfFirst { it.first == selected }.coerceAtLeast(0)
         val pickerContent: @Composable ColumnScope.() -> Unit = {
@@ -1504,7 +1643,7 @@ class HomeActivity : ComponentActivity() {
                 if (visible.value) listState.scrollToItem(selectedIndex)
             }
             val previewHeight = (LocalConfiguration.current.screenHeightDp * .21f).dp.coerceIn(104.dp, 176.dp)
-            val previewWidth = previewHeight * .72f
+            val previewWidth = previewHeight * AOD_PREVIEW_ASPECT_RATIO
             val material = materialUi
             val colors = if (material) null else CouiTheme.colorScheme
             val dark = !material && CouiTheme.isDark
@@ -1533,9 +1672,22 @@ class HomeActivity : ComponentActivity() {
                             Modifier.fillMaxWidth().height(previewHeight).clip(shape)
                                 .background(Color.Black),
                         ) {
-                            aodPreview(value)?.let { image ->
-                                Image(painterResource(image), null, Modifier.matchParentSize(),
-                                    contentScale = ContentScale.Fit)
+                            if (value != -1) {
+                                val options = remember(wallpaper, positionSettings, value) {
+                                    val config = wallpaper?.let { JSONObject(it.toString()) }
+                                        ?: JSONObject().put("photo", POSITION_PREVIEW_WALLPAPER)
+                                    config.put("aod", value)
+                                    positionSettings?.optionsFor(config) ?: SceneOptions(config)
+                                }
+                                val inViewport by remember(listState, value) {
+                                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == value } }
+                                }
+                                AndroidView(
+                                    factory = { LibraryPreview(it, 0) },
+                                    modifier = Modifier.matchParentSize(),
+                                    onRelease = { it.stop() },
+                                    update = { it.bind(options, running && inViewport) },
+                                )
                             }
                         }
                         Text(
@@ -1581,19 +1733,36 @@ class HomeActivity : ComponentActivity() {
         else -> listOf(6 to "原图", 7 to "条纹玻璃", 8 to "曲纹玻璃", 9 to "磨砂玻璃", 10 to "高斯模糊")
     }
 
-    private fun aodPreview(value: Int): Int? = when (value) {
-        0 -> R.drawable.alive_photo_wallpaper_aod_set_sail
-        1 -> R.drawable.alive_photo_wallpaper_aod_leave_light
-        2 -> R.drawable.alive_photo_wallpaper_aod_moon_and_star
-        3 -> R.drawable.alive_photo_wallpaper_aod_light_start
-        4 -> R.drawable.alive_photo_wallpaper_aod_mountain
-        5 -> R.drawable.alive_photo_wallpaper_aod_galaxy
-        101 -> R.drawable.alive_photo_wallpaper_aod_fullscreen
-        else -> null
+    private fun ensurePositionPreviewWallpaper() {
+        val file = File(filesDir, POSITION_PREVIEW_WALLPAPER)
+        if (file.isFile && file.length() > 0L) return
+        val width = 360
+        val height = 780
+        val cell = 30
+        val light = android.graphics.Color.rgb(232, 232, 232)
+        val dark = android.graphics.Color.rgb(190, 190, 190)
+        val pixels = IntArray(width * height) { index ->
+            val x = index % width
+            val y = index / width
+            if ((x / cell + y / cell) % 2 == 0) light else dark
+        }
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+            FileOutputStream(file).use {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) {
+                    throw IOException("无法生成透明网格预览壁纸")
+                }
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private companion object {
         const val PICKER = 20
+        const val AOD_PREVIEW_ASPECT_RATIO = .46f
+        const val POSITION_PREVIEW_WALLPAPER = "position-preview-checkerboard.png"
         const val AOD_SNAP_KEY = "aod_center_snap"
         const val HIDE_ACTIVATION_KEY = "hide_activation_status"
     }

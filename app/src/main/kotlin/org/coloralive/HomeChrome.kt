@@ -20,18 +20,23 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationItemIconPosition
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Text as MaterialText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -66,7 +71,7 @@ internal enum class LibraryLayout(val label: String) {
 @Composable
 internal fun PageTitle(title: String, modifier: Modifier = Modifier, compact: Boolean = false) {
     if (materialUi) {
-        MaterialText(title, modifier.semantics { heading() },
+        MaterialText(title, modifier.semantics { heading() }, color = MaterialTheme.colorScheme.onSurface,
             style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineLarge,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
@@ -86,9 +91,16 @@ internal fun PageTitle(title: String, modifier: Modifier = Modifier, compact: Bo
 }
 
 @Composable
-internal fun HomeNavigation(selected: Int, showAdd: Boolean, onAdd: () -> Unit, onSelection: (Int) -> Unit) {
+internal fun HomeNavigation(
+    selected: Int, showAdd: Boolean, onAdd: () -> Unit, onSelection: (Int) -> Unit,
+    materialBackdrop: Modifier? = null,
+) {
     if (materialUi) {
-        ShortNavigationBar {
+        ShortNavigationBar(
+            modifier = materialBackdrop ?: Modifier,
+            containerColor = if (materialBackdrop != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
             listOf("壁纸", "设置", "关于").forEachIndexed { index, label ->
                 val active = index == selected
                 ShortNavigationBarItem(
@@ -102,6 +114,7 @@ internal fun HomeNavigation(selected: Int, showAdd: Boolean, onAdd: () -> Unit, 
                         }
                     },
                     label = { MaterialText(label) },
+                    iconPosition = NavigationItemIconPosition.Top,
                 )
             }
         }
@@ -209,6 +222,23 @@ internal fun MaterialAddButton(onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MaterialSettingsHeader() {
-    LargeFlexibleTopAppBar(title = { MaterialText("设置") })
+internal fun MaterialSettingsHeader(scrollBehavior: TopAppBarScrollBehavior) {
+    val collapseRange = 64.dp
+    val limit = with(LocalDensity.current) { -collapseRange.toPx() }
+    val state = scrollBehavior.state
+    SideEffect { state.heightOffsetLimit = limit }
+    val progress = (state.heightOffset / limit).coerceIn(0f, 1f)
+    Box(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding().height(64.dp + collapseRange * (1f - progress))
+            .padding(start = 18.dp, bottom = 12.dp),
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        MaterialText("设置", Modifier.semantics { heading() }.graphicsLayer {
+            val scale = 1f - progress * .3125f
+            scaleX = scale
+            scaleY = scale
+            transformOrigin = TransformOrigin(0f, 1f)
+        }, style = MaterialTheme.typography.headlineLarge, maxLines = 1)
+    }
 }

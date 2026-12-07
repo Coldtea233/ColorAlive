@@ -1,12 +1,9 @@
 package org.coloralive
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -17,12 +14,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,14 +49,6 @@ internal val uiSurfaceVariant: Color
 internal val uiBackground: Color
     @Composable get() = if (materialUi) MaterialTheme.colorScheme.surface else CouiTheme.colorScheme.background
 
-@Composable
-internal fun materialRowShape(first: Boolean, last: Boolean): Shape {
-    val shapes = MaterialTheme.shapes
-    val top = if (first) shapes.extraLarge else shapes.small
-    val bottom = if (last) shapes.extraLarge else shapes.small
-    return RoundedCornerShape(top.topStart, top.topEnd, bottom.bottomEnd, bottom.bottomStart)
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun <T> MaterialChoiceButton(
@@ -68,23 +56,26 @@ internal fun <T> MaterialChoiceButton(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var anchorWidth by remember { mutableIntStateOf(0) }
-    Box {
-        SplitButtonLayout(
-            modifier = Modifier.onSizeChanged { anchorWidth = it.width },
-            leadingButton = {
-                SplitButtonDefaults.LeadingButton(onClick = { expanded = !expanded }) {
-                    androidx.compose.material3.Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            },
-            trailingButton = {
-                SplitButtonDefaults.TrailingButton(
-                    checked = expanded,
-                    onCheckedChange = { expanded = it },
-                ) {
-                    Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, "选择")
-                }
-            },
-        )
+    val accent = MaterialTheme.colorScheme.primary
+    Box(contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier.onSizeChanged { anchorWidth = it.width }
+                .heightIn(min = 48.dp)
+                .clip(MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClickLabel = "选择") { expanded = !expanded }
+                .padding(start = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.Text(
+                value, color = accent, style = MaterialTheme.typography.labelLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                contentDescription = null, modifier = Modifier.size(20.dp), tint = accent,
+            )
+        }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
@@ -132,7 +123,8 @@ internal fun Text(
         CouiTextKind.ItemValue -> typography.labelLarge
         else -> typography.bodyMedium
     }
-    androidx.compose.material3.Text(text, modifier, color = color, style = style, maxLines = maxLines, overflow = overflow)
+    androidx.compose.material3.Text(text, modifier, color = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else color,
+        style = style, maxLines = maxLines, overflow = overflow)
 }
 
 @Composable
@@ -144,10 +136,10 @@ internal fun Group(
         CouiGroup(modifier = modifier, title = title, footer = footer, content = content)
         return
     }
-    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
         title?.let {
-            androidx.compose.material3.Text(it, Modifier.padding(start = 12.dp, bottom = 8.dp),
-                style = MaterialTheme.typography.titleMedium)
+            androidx.compose.material3.Text(it, Modifier.padding(start = 12.dp, bottom = 6.dp),
+                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         }
         Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge),
             verticalArrangement = Arrangement.spacedBy(3.dp), content = content)
@@ -158,6 +150,7 @@ internal fun Group(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun Item(
     modifier: Modifier = Modifier, icon: (@Composable () -> Unit)? = null,
@@ -172,25 +165,31 @@ internal fun Item(
             enabled = enabled, contentPadding = contentPadding, title = title)
         return
     }
-    ListItem(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 70.dp).then(modifier).clip(materialRowShape(first, last))
-            .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier),
-        headlineContent = title, supportingContent = summary, leadingContent = icon,
-        trailingContent = trailing,
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    val shapes = ListItemDefaults.segmentedShapes(
+        if (first) 0 else 1,
+        if (last) (if (first) 1 else 2) else 3,
     )
-}
-
-@Composable
-internal fun MaterialRowIcon(icon: ImageVector) {
-    MaterialRowIcon { Icon(icon, null, modifier = Modifier.size(20.dp)) }
-}
-
-@Composable
-internal fun MaterialRowIcon(content: @Composable () -> Unit) {
-    Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
-        contentAlignment = Alignment.Center) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSecondaryContainer, content = content)
+    val row = Modifier.fillMaxWidth().heightIn(min = 64.dp).then(modifier)
+    val rowPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+    val colors = ListItemDefaults.segmentedColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
+    if (onClick != null) {
+        SegmentedListItem(
+            onClick = onClick, shapes = shapes, modifier = row, enabled = enabled,
+            colors = colors,
+            contentPadding = rowPadding,
+            supportingContent = summary, leadingContent = icon, trailingContent = trailing,
+            content = title,
+        )
+    } else {
+        SegmentedListItem(
+            shapes = shapes, modifier = row, enabled = enabled,
+            colors = colors,
+            contentPadding = rowPadding,
+            supportingContent = summary, leadingContent = icon, trailingContent = trailing,
+            content = title,
+        )
     }
 }
 
@@ -219,7 +218,8 @@ internal fun Scaffold(
     floatingActionButton: @Composable () -> Unit = {}, content: @Composable (PaddingValues) -> Unit,
 ) {
     if (materialUi) androidx.compose.material3.Scaffold(modifier, topBar = topBar, bottomBar = bottomBar,
-        floatingActionButton = floatingActionButton, containerColor = MaterialTheme.colorScheme.surface, content = content)
+        floatingActionButton = floatingActionButton, containerColor = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface, content = content)
     else CouiScaffold(modifier, containerColor = containerColor, topBar = topBar, bottomBar = bottomBar, content = content)
 }
 

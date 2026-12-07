@@ -32,6 +32,8 @@ internal fun AboutPage(
     onCheck: () -> Unit,
     onOpen: (String) -> Unit,
     onOpenBilibili: () -> Unit,
+    onOpenProject: () -> Unit,
+    onOpenReferences: () -> Unit,
 ) {
     val profiles = listOf(
         "GitHub 主页" to { onOpen("https://github.com/Coldtea233") },
@@ -84,7 +86,7 @@ internal fun AboutPage(
                         val rowPadding = CouiPageDefaults.rowPadding
                         val contentPadding = CouiPageDefaults.contentPadding
                         Item(
-                            modifier = if (last) Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp)
+                            modifier = if (last && !materialUi) Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp)
                                 else Modifier,
                             last = last,
                             contentPadding = PaddingValues(
@@ -98,16 +100,34 @@ internal fun AboutPage(
                     }
                 }
                 Group {
+                    val rowPadding = CouiPageDefaults.rowPadding
+                    val contentPadding = CouiPageDefaults.contentPadding
+                    val rowModifier = if (materialUi) Modifier
+                        else Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp)
                     Item(
+                        modifier = rowModifier,
                         first = true,
+                        contentPadding = PaddingValues(
+                            start = rowPadding, end = rowPadding, top = contentPadding + 2.dp, bottom = contentPadding,
+                        ),
+                        title = { Text(text = REFERENCES_TITLE, kind = CouiTextKind.ItemTitle) },
+                        trailing = { AboutLinkArrow() },
+                        onClick = onOpenReferences,
+                    )
+                    Divider()
+                    Item(
+                        modifier = rowModifier,
                         last = true,
+                        contentPadding = PaddingValues(
+                            start = rowPadding, end = rowPadding, top = contentPadding, bottom = contentPadding + 2.dp,
+                        ),
                         title = { Text(text = "项目地址", kind = CouiTextKind.ItemTitle) },
                         summary = {
                             Text(text = ProjectUpdates.repository, kind = CouiTextKind.ItemSummary,
                                 color = uiSurfaceVariant)
                         },
                         trailing = { AboutLinkArrow() },
-                        onClick = { onOpen(ProjectUpdates.project) },
+                        onClick = onOpenProject,
                     )
                 }
             }
@@ -160,6 +180,6 @@ private fun CheckUpdateButton(checking: Boolean, onCheck: () -> Unit) {
 }
 
 @Composable
-private fun AboutLinkArrow() {
+internal fun AboutLinkArrow() {
     HomeIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, uiSurfaceVariant)
 }
