@@ -1,9 +1,7 @@
-<h2 align="center">ColorAlive</h2>
-
 <p align="center">
 <img width="1982" height="801" alt="2026-12-08_21-29-28" src="https://github.com/user-attachments/assets/757eab28-63af-4e18-b3d1-2bcd76aa87e2" />
   ColorAlive 是一个为 ColorOS 移植 Flyme Alive 壁纸的LSPosed模块，基于
-  <a href="https://github.com/Maga-King/OpenAlive">Maga-King/OpenAlive</a> 项目。
+  <a href="https://github.com/Maga-King/OpenAlive">Maga-King/OpenAlive</a> 项目
 </p>
 
 <h2 align="center">动态演示</h2>
