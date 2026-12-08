@@ -4,6 +4,10 @@
   <a href="https://github.com/Maga-King/OpenAlive">Maga-King/OpenAlive</a> 项目
 </p>
 
+<p align="center">
+  如果你喜欢 ColorAlive，欢迎点个 <strong>Star</strong> 支持一下！
+</p>
+
 <h2 align="center">动态演示</h2>
 
 <p align="center">
