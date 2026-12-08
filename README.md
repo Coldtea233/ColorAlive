@@ -1,7 +1,7 @@
 <p align="center">
-# ColorAlive
-<img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/d5611a32-2c9c-4aa1-af0e-80306bb1b743" />
 
+## ColorAlive
+<img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/d5611a32-2c9c-4aa1-af0e-80306bb1b743" />
 
 ColorAlive 是一个面向ColorOS移植Flyme Alive壁纸的LSPosed模块，基于Maga-King的OpenAlive项目 [Maga-King/OpenAlive](https://github.com/Maga-King/OpenAlive)
 
@@ -43,6 +43,7 @@ ColorAlive 是一个面向ColorOS移植Flyme Alive壁纸的LSPosed模块，基�
 </table>
 
 ## 特色功能
+- 软件体积优化 600 MB ➨ 60 MB
 - 更连贯的息屏⇋桌面动画
 - 现在你能添加多个壁纸，秒切壁纸无需加载
 - 更现代化的界面，支持COUI 和 Material You界面风格，均支持 Monet 动态取色
