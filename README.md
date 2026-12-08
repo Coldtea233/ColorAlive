@@ -22,8 +22,8 @@
     <th>紧凑瀑布 · Material</th>
   </tr>
   <tr>
-    <td align="center"><img src="docs/showcase/library-carousel.jpg" width="228" alt="COUI 深色模式下横向陈列的壁纸卡片及底部反光"></td>
-    <td align="center"><img src="docs/showcase/library-waterfall.jpg" width="228" alt="Material 亮色模式下三列排列的壁纸缩略图"></td>
+    <td align="center"><img src="docs/showcase/library-carousel.jpg" width="308" alt="界面风格:COUI · 主页显示模式: 流光瀑布 · 深色模式"></td>
+    <td align="center"><img src="docs/showcase/library-waterfall.jpg" width="308" alt="界面风格:Material · 主页显示模式: 紧凑瀑布 · 浅色模式"></td>
   </tr>
 </table>
 
@@ -33,12 +33,12 @@
   <tr>
     <th>三态编辑</th>
     <th>息屏位置</th>
-    <th>外观设置</th>
+    <th>模块设置</th>
   </tr>
   <tr>
-    <td align="center"><img src="docs/showcase/wallpaper-editor.jpg" width="160" alt="壁纸编辑页的三态预览、取样区域与模糊半径设置"></td>
-    <td align="center"><img src="docs/showcase/aod-position.jpg" width="200" alt="拖动启航球体调整息屏位置，并通过中轴线居中吸附"></td>
-    <td align="center"><img src="docs/showcase/settings.jpg" width="200" alt="显示模式、主题、界面风格、莫奈取色和各息屏样式的位置设置"></td>
+    <td align="center"><img src="docs/showcase/wallpaper-editor.jpg" width="240" alt="壁纸编辑页的三态预览、取样区域与模糊半径设置"></td>
+    <td align="center"><img src="docs/showcase/aod-position.jpg" width="300" alt="拖动启航球体调整息屏位置，并通过中轴线居中吸附"></td>
+    <td align="center"><img src="docs/showcase/settings.jpg" width="300" alt="显示模式、主题、界面风格、莫奈取色和各息屏样式的位置设置"></td>
   </tr>
 </table>
 
