@@ -1,12 +1,11 @@
+<p align="center">
 # ColorAlive
+<img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/d5611a32-2c9c-4aa1-af0e-80306bb1b743" />
 
-**从息屏到桌面，让同一张照片连贯呈现**
 
-ColorAlive 是面向 ColorOS 的 LSPosed 动态壁纸模块，基于 OpenAlive 的照片壁纸功能，将自选照片贯穿到息屏、锁屏和桌面。原项目见 [Maga-King/OpenAlive](https://github.com/Maga-King/OpenAlive)。
+ColorAlive 是一个面向ColorOS移植Flyme Alive壁纸的LSPosed模块，基于Maga-King的OpenAlive项目 [Maga-King/OpenAlive](https://github.com/Maga-King/OpenAlive)
 
 ## 动态演示
-
-<p align="center">
   <img src="docs/showcase/wallpaper-demo.gif" width="280" alt="真机演示：紫色启航球体在息屏、锁屏和桌面之间展开与收拢">
   <br>
   <strong>息屏 · 锁屏 · 桌面</strong><br>
@@ -43,18 +42,15 @@ ColorAlive 是面向 ColorOS 的 LSPosed 动态壁纸模块，基于 OpenAlive �
   </tr>
 </table>
 
-## 功能
-
-- 添加多套照片壁纸，并在应用内切换当前壁纸
-- 按屏幕比例裁切、双指缩放、拖动、复位和重新裁切
-- 流光平铺、紧凑瀑布和宽松瀑布三种主页陈列方式
+## 特色功能
+- 更连贯的息屏⇋桌面动画
+- 现在你能添加多个壁纸，秒切壁纸无需加载
+- 更现代化的界面，支持COUI 和 Material You界面风格，均支持 Monet 动态取色
+- 流光平铺、紧凑瀑布(3x3)和宽松瀑布(2x2)三种主页陈列方式
+- 可选择息屏效果的采样区域与模糊半径
 - 息屏、锁屏和桌面三态预览
-- 启航、留光、星月、轻启、山脉和银河等息屏效果
-- 息屏效果位置预览与拖动调整，支持独立位置
-- 启航支持息屏后持续旋转，默认在息屏后约 1 秒内缓动停转
-- COUI 和 Material 界面风格，支持浅色、深色、跟随系统和 Monet 动态取色
-- LSP、ROOT、系统壁纸绑定状态显示
-- ColorOS 17 连贯息屏动画与系统界面 Hook
+- 支持调整息屏效果的位置，拖动调整，且支持为单个壁纸进行独立设置
+- 为息屏旋转时的停止新增非线性动画
 
 ## 运行环境
 
