@@ -7,7 +7,9 @@
 <h2 align="center">动态演示</h2>
 
 <p align="center">
-  <img src="docs/showcase/wallpaper-demo.gif" width="280" alt="真·实机演示，由于c16并不能息屏录制视频，于是我选择古法拍摄">
+  <img src="docs/showcase/wallpaper-demo.gif" width="280" alt="启航效果的息屏、锁屏与桌面转场">
+  <br>
+  <sub>真·实机演示，由于 C16 不能录制息屏画面，于是我选择古法拍摄</sub>
 </p>
 
 ## 界面预览
@@ -20,8 +22,12 @@
     <th>紧凑瀑布 · Material</th>
   </tr>
   <tr>
-    <td align="center"><img src="docs/showcase/library-carousel.jpg" width="308" alt="界面风格:COUI · 主页显示模式: 流光瀑布 · 深色模式"></td>
-    <td align="center"><img src="docs/showcase/library-waterfall.jpg" width="308" alt="界面风格:Material · 主页显示模式: 紧凑瀑布 · 浅色模式"></td>
+    <td align="center"><img src="docs/showcase/library-carousel.jpg" width="308" alt="COUI 深色模式下的流光平铺壁纸库"></td>
+    <td align="center"><img src="docs/showcase/library-waterfall.jpg" width="308" alt="Material 亮色模式下的紧凑瀑布壁纸库"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>COUI · 流光平铺 · 深色模式</sub></td>
+    <td align="center"><sub>Material · 紧凑瀑布 · 亮色模式</sub></td>
   </tr>
 </table>
 
@@ -37,6 +43,11 @@
     <td align="center"><img src="docs/showcase/wallpaper-editor.jpg" width="240" alt="壁纸编辑页的三态预览、取样区域与模糊半径设置"></td>
     <td align="center"><img src="docs/showcase/aod-position.jpg" width="300" alt="拖动启航球体调整息屏位置，并通过中轴线居中吸附"></td>
     <td align="center"><img src="docs/showcase/settings.jpg" width="300" alt="显示模式、主题、界面风格、莫奈取色和各息屏样式的位置设置"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>三态预览、取样区域与模糊半径</sub></td>
+    <td align="center"><sub>拖动调整息屏位置，支持居中吸附</sub></td>
+    <td align="center"><sub>显示模式、主题、莫奈取色与息屏设置</sub></td>
   </tr>
 </table>
 
