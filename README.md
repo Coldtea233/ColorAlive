@@ -1,16 +1,15 @@
+<h2 align="center">ColorAlive</h2>
+
 <p align="center">
-
-## ColorAlive
 <img width="1982" height="801" alt="2026-12-08_21-29-28" src="https://github.com/user-attachments/assets/757eab28-63af-4e18-b3d1-2bcd76aa87e2" />
+  ColorAlive 是一个为 ColorOS 移植 Flyme Alive 壁纸的LSPosed模块，基于
+  <a href="https://github.com/Maga-King/OpenAlive">Maga-King/OpenAlive</a> 项目。
+</p>
 
+<h2 align="center">动态演示</h2>
 
-ColorAlive 是一个面向ColorOS移植Flyme Alive壁纸的LSPosed模块，基于Maga-King的OpenAlive项目 [Maga-King/OpenAlive](https://github.com/Maga-King/OpenAlive)
-
-## 动态演示
-  <img src="docs/showcase/wallpaper-demo.gif" width="280" alt="真机演示：紫色启航球体在息屏、锁屏和桌面之间展开与收拢">
-  <br>
-  <strong>息屏 · 锁屏 · 桌面</strong><br>
-  <sub>启航效果的真机转场</sub>
+<p align="center">
+  <img src="docs/showcase/wallpaper-demo.gif" width="280" alt="真·实机演示，由于c16并不能息屏录制视频，于是我选择古法拍摄">
 </p>
 
 ## 界面预览
