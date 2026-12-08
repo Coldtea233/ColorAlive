@@ -8,10 +8,7 @@
 
 <p align="center">
   <img src="docs/showcase/wallpaper-demo.gif" width="280" alt="真·实机演示，由于c16并不能息屏录制视频，于是我选择古法拍摄">
-  <sub>真·实机演示，由于 C16 不能录制息屏画面，于是我选择古法拍摄</sub>
-</p>
-[![ColorAlive Release](https://img.shields.io/github/v/release/Coldtea233/ColorAlive?label=Release)](https://github.com/Coldtea233/ColorAlive/releases)
-项目免费开源 如果你喜欢ColorAlive 还请帮忙点个Star🌟(◍•ᴗ•◍)ﾉ♡
+
 ## 界面预览
 
 ### 壁纸库
@@ -41,6 +38,14 @@
     <td align="center"><img src="docs/showcase/settings.jpg" width="300" alt="显示模式、主题、界面风格、莫奈取色和各息屏样式的位置设置"></td>
   </tr>
 </table>
+
+<p align="center">
+  <a href="https://github.com/Coldtea233/ColorAlive/releases">
+    <img src="https://img.shields.io/github/v/release/Coldtea233/ColorAlive?label=Release" alt="ColorAlive Release">
+  </a>
+  <br>
+  项目免费开源 如果你喜欢ColorAlive 还请帮忙点个Star🌟(◍•ᴗ•◍)ﾉ♡
+</p>
 
 ## 特色功能
 - 软件体积优化 600 MB ➨ 60 MB
