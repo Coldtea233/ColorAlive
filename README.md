@@ -121,3 +121,13 @@ app/build/outputs/apk/debug/app-debug.apk
 ## 许可
 
 项目代码使用 [MIT License](LICENSE)，并保留 OpenAlive 原项目的版权声明。第三方组件和资源来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+
+## Star 历史走向
+
+<a href="https://star-history.com/#Coldtea233/ColorAlive&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Coldtea233/ColorAlive&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Coldtea233/ColorAlive&type=Date">
+    <img alt="ColorAlive Star 历史走向" src="https://api.star-history.com/svg?repos=Coldtea233/ColorAlive&type=Date">
+  </picture>
+</a>
