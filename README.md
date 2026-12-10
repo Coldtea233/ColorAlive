@@ -58,25 +58,14 @@
 - 支持调整息屏效果的位置，拖动调整，且支持为单个壁纸进行独立设置
 - 为息屏旋转时的停止新增非线性动画
 
-## 运行环境
-
-- Android 12 及以上
-- arm64-v8a
-- ColorOS 17 为主要适配目标
-- Root
-- LSPosed
-- 系统全景息屏能力
-
-ColorAlive 依赖 ColorOS 的系统壁纸、SystemUI 和息屏接口。其他 Android 系统可能只能使用照片壁纸和基础预览。
-
 ## LSPosed 配置
 
-1. 安装 ColorAlive（包名 `org.coloralive`），并授予 Root 权限。
-2. 在 LSPosed 中启用 ColorAlive，勾选系统框架（`android`）、系统界面（`com.android.systemui`）和壁纸与个性化（`com.oplus.wallpapers`）。
-3. 打开 ColorAlive，点右下角的「+」从相册添加照片，裁切后保存。
-4. 点「设为系统壁纸」，在系统界面完成首次绑定。之后可以在 ColorAlive 内直接应用其他壁纸。
+1. 安装 ColorAlive（包名 `org.coloralive`），并授予 Root 权限
+2. 在 LSPosed 中启用 ColorAlive，勾选系统框架（`android`）、系统界面（`com.android.systemui`）和壁纸与个性化（`com.oplus.wallpapers`）
+3. 打开 ColorAlive，点右下角的「+」从相册添加照片
+4. 点「设为系统壁纸」，在系统界面完成首次绑定。之后可以在 ColorAlive 内直接应用其他壁纸
 
-修改作用域后，可以在主页右上角重启 LSP 作用域。系统框架作用域的变化仍需要重启设备。
+修改作用域后，可以在主页右上角重启 LSP 作用域；系统框架作用域的变化仍需要重启设备
 
 ## 构建
 
