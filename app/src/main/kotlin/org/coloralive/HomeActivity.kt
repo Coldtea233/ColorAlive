@@ -55,6 +55,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Slider as MaterialSlider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBarDefaults
@@ -102,6 +104,7 @@ import com.itos.coui.menu.Menu
 import com.itos.coui.menu.ProvideCouiMenuBackdrop
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.sheet.BottomSheet
+import com.itos.coui.slider.Slider as CouiSlider
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.theme.CouiTheme
 import com.itos.coui.topappbar.CouiTopAppBarDefaults
@@ -115,6 +118,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class HomeActivity : ComponentActivity() {
     private val store by lazy { WallpaperStore.get(this) }
@@ -548,6 +552,7 @@ class HomeActivity : ComponentActivity() {
         var themeMode by remember { mutableStateOf(ThemeMode.read(appearance)) }
         var monet by remember { mutableStateOf(appearance.getBoolean(MONET_KEY, false)) }
         var uiStyle by remember { mutableStateOf(UiStyle.read(appearance)) }
+        var animationDurationPercent by remember { mutableIntStateOf(AnimationDuration.read(appearance)) }
         var hideActivation by remember { mutableStateOf(appearance.getBoolean(HIDE_ACTIVATION_KEY, false)) }
         val rootGranted = root == RootAuthorization.Status.GRANTED
         val canHideActivation = lsp == true && rootGranted
@@ -917,7 +922,7 @@ class HomeActivity : ComponentActivity() {
                             },
                         ) }
                     } else SettingsPage(
-                        padding, layout, themeMode, uiStyle, monet,
+                        padding, layout, themeMode, uiStyle, monet, animationDurationPercent,
                         hideActivation = canHideActivation && hideActivation,
                         canHideActivation = canHideActivation,
                         onChooseLayout = {
@@ -936,6 +941,12 @@ class HomeActivity : ComponentActivity() {
                         onMonetChange = {
                             monet = it
                             appearance.edit().putBoolean(MONET_KEY, it).apply()
+                        },
+                        onAnimationDurationChange = {
+                            if (it != animationDurationPercent) {
+                                animationDurationPercent = it
+                                appearance.edit().putInt(AnimationDuration.PREFERENCE_KEY, it).apply()
+                            }
                         },
                         onHideActivationChange = {
                             if (canHideActivation) {
@@ -1132,6 +1143,7 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun SettingsPage(
         padding: PaddingValues,
@@ -1139,12 +1151,14 @@ class HomeActivity : ComponentActivity() {
         themeMode: ThemeMode,
         uiStyle: UiStyle,
         monet: Boolean,
+        animationDurationPercent: Int,
         hideActivation: Boolean,
         canHideActivation: Boolean,
         onChooseLayout: (LibraryLayout) -> Unit,
         onChooseTheme: (ThemeMode) -> Unit,
         onChooseUiStyle: (UiStyle) -> Unit,
         onMonetChange: (Boolean) -> Unit,
+        onAnimationDurationChange: (Int) -> Unit,
         onHideActivationChange: (Boolean) -> Unit,
         onEditAodPosition: (Int) -> Unit,
     ) {
@@ -1192,6 +1206,46 @@ class HomeActivity : ComponentActivity() {
                     last = true,
                     title = { Text(text = "莫奈取色", kind = CouiTextKind.ItemTitle) },
                     trailing = { Switch(checked = monet, onCheckedChange = onMonetChange) },
+                )
+            }
+            Group(title = "壁纸动画", footer = "100% 为原始时长") {
+                val label = "过渡时长"
+                val range = AnimationDuration.MIN_PERCENT.toFloat()..AnimationDuration.MAX_PERCENT.toFloat()
+                val steps = (AnimationDuration.MAX_PERCENT - AnimationDuration.MIN_PERCENT) / 10 - 1
+                val sliderState = remember(animationDurationPercent) {
+                    SliderState(value = animationDurationPercent.toFloat(), steps = steps, trackRange = range)
+                }
+                val onChange: (Float) -> Unit = { sliderState.value = it }
+                val onFinish: () -> Unit = { onAnimationDurationChange(sliderState.value.roundToInt()) }
+                Item(
+                    contentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = 6.dp),
+                    first = true,
+                    last = true,
+                    title = {
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(text = label, kind = CouiTextKind.ItemTitle)
+                                Text(text = "${sliderState.value.roundToInt()}%", kind = CouiTextKind.ItemValue)
+                            }
+                            val slider = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .semantics { contentDescription = label }
+                            if (materialUi) MaterialSlider(
+                                state = sliderState,
+                                onValueChange = onChange,
+                                modifier = slider,
+                                onValueChangeFinished = onFinish,
+                            ) else CouiSlider(
+                                modifier = slider,
+                                value = sliderState.value,
+                                onValueChange = onChange,
+                                valueRange = range,
+                                steps = steps,
+                                showTickMarks = false,
+                                onValueChangeFinished = onFinish,
+                            )
+                        }
+                    },
                 )
             }
             Group(title = "息屏") {

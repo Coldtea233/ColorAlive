@@ -18,6 +18,10 @@ final class TextureMotion {
     private static SceneMotion track(int w,int h,boolean awake,int style){
         return style>=1&&style<=3?new SceneMotion(w,h,awake?1:0,-1,style,6):null;
     }
+    void setDurationPercent(int percent){
+        if(lock!=null)lock.setDurationPercent(percent);
+        if(home!=null&&home!=lock)home.setDurationPercent(percent);
+    }
     void change(int mode,boolean animate,boolean settleHiddenTexture){
         if(mode==this.mode){if(!animate)finish();return;}
         if(shared&&this.mode==1&&mode==2){if(lock!=null)lock.preserveMode(2);this.mode=mode;return;}
