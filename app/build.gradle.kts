@@ -17,8 +17,8 @@ android {
         applicationId = "org.coloralive"
         minSdk = 31
         targetSdk = 35
-        versionCode = 63
-        versionName = "1.1.0"
+        versionCode = 67
+        versionName = "1.1.4"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildFeatures { compose = true }
@@ -94,6 +94,7 @@ dependencies {
     implementation("io.github.itoseo:coui-material3:0.0.1-alpha24")
     implementation("io.github.itoseo:coui-icons:0.0.1-alpha24")
     implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     compileOnly("de.robv.android.xposed:api:82")

@@ -9,7 +9,7 @@ final class LibraryPreview extends TextureView implements TextureView.SurfaceTex
     private RenderLoop renderer;
     private Surface surface;
     private SceneOptions options;
-    private final int mode;
+    private int mode;
     private boolean started;
 
     LibraryPreview(Context context, int mode) {
@@ -30,6 +30,12 @@ final class LibraryPreview extends TextureView implements TextureView.SurfaceTex
     void stop() {
         if (renderer != null) { renderer.close(); renderer = null; }
         if (surface != null) { surface.release(); surface = null; }
+    }
+
+    void showScene(int mode) {
+        if (this.mode == mode) return;
+        this.mode = mode;
+        if (renderer != null) renderer.mode(mode);
     }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {

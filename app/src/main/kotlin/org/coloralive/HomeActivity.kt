@@ -2,7 +2,9 @@ package org.coloralive
 
 import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -13,12 +15,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ext.SdkExtensions
 import android.provider.MediaStore
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -52,6 +56,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
@@ -142,13 +147,23 @@ class HomeActivity : ComponentActivity() {
     private var restartingScope by mutableStateOf(false)
     private var cropSource: String? = null
     private var cropRole = "photo"
+    private var pendingUpdateApk: File? = null
+    private var updatePermissionRequested = false
     private val appearance by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
+    private val selectedTabState = mutableIntStateOf(0)
+    private var launcherLibraryEntry by mutableStateOf(false)
+    private var pageResetRevision by mutableIntStateOf(0)
 
     private data class Draft(val id: Long, val name: String, val config: JSONObject)
     private data class WallpaperScreen(val editor: Draft?, val sorting: Boolean) {
         val isHome: Boolean get() = editor == null && !sorting
     }
-    private data class UpdateNotice(val title: String, val message: String, val url: String? = null)
+    private data class UpdateNotice(
+        val title: String,
+        val message: String,
+        val url: String? = null,
+        val release: ProjectUpdates.Release? = null,
+    )
 
     private val choosePhoto = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode != RESULT_OK) return@registerForActivityResult
@@ -182,6 +197,9 @@ class HomeActivity : ComponentActivity() {
         ensurePositionPreviewWallpaper()
         enableEdgeToEdge()
         val state = savedInstanceState
+        launcherLibraryEntry = state?.getBoolean(EXTRA_LAUNCHER_ENTRY)
+            ?: intent.getBooleanExtra(EXTRA_LAUNCHER_ENTRY, false)
+        selectedTabState.intValue = state?.getInt("selectedTab", 0) ?: 0
         if (state != null) {
             pendingPicker = state.getLong("picker")
             pickerConfirmed = state.getBoolean("pickerConfirmed")
@@ -195,10 +213,13 @@ class HomeActivity : ComponentActivity() {
             }
         }
         setContent {
-            val selectedTab = rememberSaveable { mutableIntStateOf(0) }
             ColorAliveTheme(this) {
-                if (materialUi) Page(Modifier, selectedTab)
-                else ProvideCouiMenuBackdrop { windowSource -> Page(windowSource, selectedTab) }
+                key(pageResetRevision) {
+                    if (materialUi) Page(Modifier, selectedTabState, launcherLibraryEntry)
+                    else ProvideCouiMenuBackdrop { windowSource ->
+                        Page(windowSource, selectedTabState, launcherLibraryEntry)
+                    }
+                }
             }
         }
         lifecycleScope.launch {
@@ -210,6 +231,8 @@ class HomeActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(EXTRA_LAUNCHER_ENTRY, launcherLibraryEntry)
+        outState.putInt("selectedTab", selectedTabState.intValue)
         outState.putLong("picker", pendingPicker)
         outState.putBoolean("pickerConfirmed", pickerConfirmed)
         outState.putString("source", cropSource)
@@ -219,6 +242,15 @@ class HomeActivity : ComponentActivity() {
             outState.putString("name", it.name)
             outState.putString("draft", it.config.toString())
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launcherLibraryEntry = intent.getBooleanExtra(EXTRA_LAUNCHER_ENTRY, false)
+        selectedTabState.intValue = 0
+        draft = null
+        pageResetRevision++
     }
 
     override fun onStart() {
@@ -251,6 +283,10 @@ class HomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         reconcilePicker()
+        if (updatePermissionRequested) {
+            updatePermissionRequested = false
+            installPendingUpdate(allowPermissionPrompt = false)
+        }
     }
 
     private fun refreshBinding() {
@@ -354,7 +390,12 @@ class HomeActivity : ComponentActivity() {
             when {
                 latest == null -> UpdateNotice("暂无可比较的版本", "可前往 GitHub 查看发布记录。", ProjectUpdates.releases)
                 current == null -> UpdateNotice("GitHub 发布版本", "当前版本 $installed，发布版本 ${latest.tag}。", latest.url)
-                latest.version > current -> UpdateNotice("发现新版本", "当前版本 $installed，可更新到 ${latest.tag}。", latest.url)
+                latest.version > current -> UpdateNotice(
+                    title = "发现新版本",
+                    message = "当前版本 $installed，可更新到 ${latest.tag}。",
+                    url = latest.url,
+                    release = latest,
+                )
                 else -> UpdateNotice("暂无更新", "当前版本 $installed。")
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -362,6 +403,57 @@ class HomeActivity : ComponentActivity() {
         } catch (error: Exception) {
             android.util.Log.w("OpenAlive", "GitHub release check failed", error)
             UpdateNotice("检查更新失败", "暂时无法获取 GitHub 发布记录，请稍后重试。", ProjectUpdates.releases)
+        }
+    }
+
+    private suspend fun downloadUpdate(release: ProjectUpdates.Release) {
+        val remoteName = release.apkName?.takeIf { it.endsWith(".apk", ignoreCase = true) }
+        val safeName = (remoteName ?: "ColorAlive-update.apk")
+            .replace(Regex("""[^\w.\-]+"""), "_")
+        val destination = File(cacheDir, "updates/$safeName")
+        withContext(Dispatchers.IO) {
+            ProjectUpdates.download(release, destination)
+        }
+        pendingUpdateApk = destination
+        installPendingUpdate()
+    }
+
+    private fun installPendingUpdate(allowPermissionPrompt: Boolean = true) {
+        val file = pendingUpdateApk ?: return
+        if (!file.isFile || file.length() == 0L) {
+            pendingUpdateApk = null
+            showError(IOException("更新文件不存在或为空"))
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            if (!allowPermissionPrompt) {
+                Toast.makeText(this, "请允许 ColorAlive 安装未知来源应用后重试", Toast.LENGTH_LONG).show()
+                return
+            }
+            updatePermissionRequested = true
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            } catch (_: ActivityNotFoundException) {
+                startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+            }
+            return
+        }
+        pendingUpdateApk = null
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val installer = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(installer)
+        } catch (error: ActivityNotFoundException) {
+            showError(IOException("系统没有可用的安装器", error))
         }
     }
 
@@ -514,7 +606,7 @@ class HomeActivity : ComponentActivity() {
 
     @Composable
     @OptIn(ExperimentalMaterial3Api::class)
-    private fun Page(windowSource: Modifier, selectedTab: MutableIntState) {
+    private fun Page(windowSource: Modifier, selectedTab: MutableIntState, launcherEntry: Boolean) {
         var tab by selectedTab
         var newWallpaperToReveal by rememberSaveable { mutableStateOf<Long?>(null) }
         val tabs = rememberSaveableStateHolder()
@@ -549,6 +641,11 @@ class HomeActivity : ComponentActivity() {
         var monet by remember { mutableStateOf(appearance.getBoolean(MONET_KEY, false)) }
         var uiStyle by remember { mutableStateOf(UiStyle.read(appearance)) }
         var hideActivation by remember { mutableStateOf(appearance.getBoolean(HIDE_ACTIVATION_KEY, false)) }
+        var hideLauncherIcon by remember { mutableStateOf(appearance.getBoolean(HIDE_LAUNCHER_ICON_KEY, false)) }
+        var launcherButtonEnabled by remember {
+            mutableStateOf(appearance.getBoolean(LauncherSettingsProvider.WALLPAPER_BUTTON_KEY, true))
+        }
+        var hideLauncherIconPrompt by rememberSaveable { mutableStateOf(false) }
         val rootGranted = root == RootAuthorization.Status.GRANTED
         val canHideActivation = lsp == true && rootGranted
         val activationUnavailable = lsp == false || (root != null && !rootGranted)
@@ -570,11 +667,16 @@ class HomeActivity : ComponentActivity() {
         var checkingUpdate by remember { mutableStateOf(false) }
         var updateNotice by remember { mutableStateOf<UpdateNotice?>(null) }
         var updateVisible by remember { mutableStateOf(false) }
+        var downloadingUpdate by remember { mutableStateOf(false) }
         val backdrop = if (materialUi) null else rememberCouiWindowBackdrop()
         val material = if (backdrop != null && CouiDialogDefaults.isMaterialSupported()) {
             CouiDialogDefaults.material(CouiTheme.isDark)
         } else null
         val editor = draft
+        val positionStyle = if (editor != null && editingWallpaperPosition) editor.config.optInt("aod", 0)
+            else editingAodStyle.takeIf { tab == 1 && editor == null }
+        val hideLauncherChrome = launcherEntry && tab == 0 && editor == null &&
+            !sorting && !referencesOpen && positionStyle == null
         val gallery = remember(entries, active, boundHome, boundLock, failedRevision, order) {
             val byId = entries.associateBy { it.id }
             val ordered = if (order.isEmpty() && appearance.getString("library_order", null) == "Oldest") {
@@ -611,8 +713,6 @@ class HomeActivity : ComponentActivity() {
                 sorting = false
             }
         }
-        val positionStyle = if (editor != null && editingWallpaperPosition) editor.config.optInt("aod", 0)
-            else editingAodStyle.takeIf { tab == 1 && editor == null }
         val settingsScrollBehavior = if (materialUi && editor == null && !sorting && tab == 1 && positionStyle == null) {
             TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
         } else null
@@ -653,7 +753,9 @@ class HomeActivity : ComponentActivity() {
             ),
             containerColor = uiBackground,
             topBar = {
-                if (positionStyle != null) {
+                if (hideLauncherChrome) {
+                    Spacer(Modifier.height(0.dp))
+                } else if (positionStyle != null) {
                     TopAppBar(
                         title = { PageTitle("${modes("aod").first { it.first == positionStyle }.second}位置", compact = true) },
                         navigationIcon = {
@@ -753,6 +855,9 @@ class HomeActivity : ComponentActivity() {
                             }
                         },
                         actions = {
+                            LibraryHeaderAction(Icons.Filled.PlayArrow, "全屏预览", enabled = !busy) {
+                                startActivity(WallpaperPreviewActivity.intent(this@HomeActivity, editor.config))
+                            }
                             ToolbarAction(
                                 enabled = editor.name.isNotBlank() && !busy, text = true,
                                 onClick = {
@@ -769,10 +874,21 @@ class HomeActivity : ComponentActivity() {
                 }
             },
             floatingActionButton = {
-                if (materialUi && editor == null && !sorting && tab == 0) MaterialAddButton { pickPhoto("photo") }
+                if (materialUi && editor == null && !sorting && tab == 0 && !hideLauncherChrome) {
+                    MaterialAddButton { pickPhoto("photo") }
+                }
             },
             bottomBar = {
-                if (editor == null && !sorting && !referencesOpen) HomeNavigation(
+                if (hideLauncherChrome) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LauncherAddButton { pickPhoto("photo") }
+                    }
+                } else if (editor == null && !sorting && !referencesOpen) HomeNavigation(
                     selected = tab,
                     showAdd = tab == 0,
                     onAdd = { pickPhoto("photo") },
@@ -880,13 +996,20 @@ class HomeActivity : ComponentActivity() {
             } else tabs.SaveableStateProvider(if (referencesOpen) "references" else tab) {
                 when (tab) {
                     0 -> key(layout) {
+                        val galleryPadding = if (hideLauncherChrome) PaddingValues(
+                            start = padding.calculateStartPadding(layoutDirection),
+                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+                            end = padding.calculateEndPadding(layoutDirection),
+                            bottom = padding.calculateBottomPadding(),
+                        ) else padding
                         WallpaperGallery(
-                            layout, if (destination.isHome) padding else outgoingLibraryPadding ?: padding,
+                            layout, if (destination.isHome) galleryPadding else outgoingLibraryPadding ?: galleryPadding,
                             gallery, active?.id, busy || pendingPicker != 0L,
                             onApply = { applyEntry(it) },
                             onScrolledChange = { libraryScrolled = it },
                             revealId = newWallpaperToReveal.takeIf { destination.isHome },
                             onRevealed = { id -> if (newWallpaperToReveal == id) newWallpaperToReveal = null },
+                            showEmptyPrompt = !launcherEntry,
                             onEdit = { id ->
                                 if (!busy) entries.firstOrNull { it.id == id }?.let {
                                     freezeLibraryPadding(padding)
@@ -920,6 +1043,8 @@ class HomeActivity : ComponentActivity() {
                         padding, layout, themeMode, uiStyle, monet,
                         hideActivation = canHideActivation && hideActivation,
                         canHideActivation = canHideActivation,
+                        hideLauncherIcon = hideLauncherIcon,
+                        launcherButtonEnabled = launcherButtonEnabled,
                         onChooseLayout = {
                             layout = it
                             appearance.edit().putString("library_layout", it.name).apply()
@@ -942,6 +1067,23 @@ class HomeActivity : ComponentActivity() {
                                 hideActivation = it
                                 appearance.edit().putBoolean(HIDE_ACTIVATION_KEY, it).apply()
                             }
+                        },
+                        onHideLauncherIconChange = { requested ->
+                            if (requested && !appearance.getBoolean(HIDE_LAUNCHER_ICON_PROMPTED_KEY, false)) {
+                                hideLauncherIconPrompt = true
+                            } else {
+                                try {
+                                    setLauncherIconHidden(requested)
+                                    hideLauncherIcon = requested
+                                } catch (error: Exception) {
+                                    showError(error)
+                                }
+                            }
+                        },
+                        onLauncherButtonChange = {
+                            launcherButtonEnabled = it
+                            appearance.edit().putBoolean(LauncherSettingsProvider.WALLPAPER_BUTTON_KEY, it).apply()
+                            contentResolver.notifyChange(LauncherSettingsProvider.URI, null)
                         },
                         onEditAodPosition = { editingAodStyle = it },
                     )
@@ -970,6 +1112,24 @@ class HomeActivity : ComponentActivity() {
             }
             }
         }
+        Dialog(
+            visible = hideLauncherIconPrompt,
+            onDismissRequest = { hideLauncherIconPrompt = false },
+            title = "隐藏桌面图标",
+            message = "请确保已经在LSPosed设置中关闭了“强制显示桌面图标”",
+            backdrop = backdrop, material = material,
+            confirmAction = CouiDialogAction("隐藏图标", {
+                hideLauncherIconPrompt = false
+                try {
+                    setLauncherIconHidden(true)
+                    appearance.edit().putBoolean(HIDE_LAUNCHER_ICON_PROMPTED_KEY, true).apply()
+                    hideLauncherIcon = true
+                } catch (error: Exception) {
+                    showError(error)
+                }
+            }),
+            dismissAction = CouiDialogAction("取消", { hideLauncherIconPrompt = false }),
+        )
         Dialog(
             visible = deleteVisible, onDismissRequest = { deleteVisible = false },
             title = deleting?.let { "删除「${it.name}」？" } ?: "删除壁纸",
@@ -1033,18 +1193,46 @@ class HomeActivity : ComponentActivity() {
         }
         val notice = updateNotice
         val releaseUrl = notice?.url
+        val downloadableRelease = notice?.release?.takeIf { it.apkUrl != null }
         Dialog(
             visible = updateVisible && tab == 2,
             onDismissRequest = { updateVisible = false },
             title = notice?.title ?: "检查更新",
-            message = notice?.message,
+            message = if (downloadingUpdate) "正在下载并准备安装，请稍候…" else notice?.message,
             backdrop = backdrop,
             material = material,
-            confirmAction = CouiDialogAction(if (releaseUrl == null) "确定" else "查看发布", {
-                updateVisible = false
-                if (releaseUrl != null) openLink(releaseUrl)
-            }),
-            dismissAction = if (releaseUrl == null) null else CouiDialogAction("关闭", { updateVisible = false }),
+            confirmAction = CouiDialogAction(
+                when {
+                    downloadingUpdate -> "下载中"
+                    downloadableRelease != null -> "下载并安装"
+                    releaseUrl != null -> "查看发布"
+                    else -> "确定"
+                },
+                {
+                    val release = downloadableRelease
+                    if (release != null) {
+                        downloadingUpdate = true
+                        scope.launch {
+                            try {
+                                downloadUpdate(release)
+                                updateVisible = false
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                showError(error)
+                            } finally {
+                                downloadingUpdate = false
+                            }
+                        }
+                    } else {
+                        updateVisible = false
+                        if (releaseUrl != null) openLink(releaseUrl)
+                    }
+                },
+                enabled = !downloadingUpdate,
+            ),
+            dismissAction = if (releaseUrl == null || downloadingUpdate) null
+            else CouiDialogAction("关闭", { updateVisible = false }),
         )
     }
 
@@ -1141,11 +1329,15 @@ class HomeActivity : ComponentActivity() {
         monet: Boolean,
         hideActivation: Boolean,
         canHideActivation: Boolean,
+        hideLauncherIcon: Boolean,
+        launcherButtonEnabled: Boolean,
         onChooseLayout: (LibraryLayout) -> Unit,
         onChooseTheme: (ThemeMode) -> Unit,
         onChooseUiStyle: (UiStyle) -> Unit,
         onMonetChange: (Boolean) -> Unit,
         onHideActivationChange: (Boolean) -> Unit,
+        onHideLauncherIconChange: (Boolean) -> Unit,
+        onLauncherButtonChange: (Boolean) -> Unit,
         onEditAodPosition: (Int) -> Unit,
     ) {
         val scroll = rememberScrollState()
@@ -1153,7 +1345,7 @@ class HomeActivity : ComponentActivity() {
             .padding(top = padding.calculateTopPadding()).consumeWindowInsets(padding)
             .styleScroll(scroll).padding(bottom = padding.calculateBottomPadding() + 20.dp) else pageScroll(padding)
         Column(modifier) {
-            Group {
+            Group(title = "桌面") {
                 SettingsMenuRow("主页显示模式", LibraryLayout.entries, layout, LibraryLayout::label, onChooseLayout,
                     first = true)
                 Divider()
@@ -1161,7 +1353,6 @@ class HomeActivity : ComponentActivity() {
                     modifier = if (materialUi) Modifier else Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp),
                     contentPadding = PaddingValues(start = CouiPageDefaults.rowPadding, end = CouiPageDefaults.rowPadding,
                         top = 2.dp, bottom = 4.dp),
-                    last = true,
                     title = {
                         val tint = if (materialUi) {
                             MaterialTheme.colorScheme.onSurface.copy(alpha = if (canHideActivation) 1f else .38f)
@@ -1177,6 +1368,26 @@ class HomeActivity : ComponentActivity() {
                             enabled = canHideActivation,
                             onCheckedChange = onHideActivationChange,
                             modifier = Modifier.semantics { contentDescription = "主页隐藏激活状态" },
+                        )
+                    },
+                )
+                Divider()
+                Item(
+                    contentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = 2.dp),
+                    summary = {
+                        Text(
+                            text = "请务必在 LSPosed 中关闭“强制显示桌面图标”功能",
+                            kind = CouiTextKind.ItemSummary,
+                            color = if (materialUi) MaterialTheme.colorScheme.onSurfaceVariant
+                                else CouiPageDefaults.themeColors().summary,
+                        )
+                    },
+                    title = { Text(text = "隐藏桌面图标", kind = CouiTextKind.ItemTitle) },
+                    trailing = {
+                        Switch(
+                            checked = hideLauncherIcon,
+                            onCheckedChange = onHideLauncherIconChange,
+                            modifier = Modifier.semantics { contentDescription = "隐藏桌面图标" },
                         )
                     },
                 )
@@ -1759,11 +1970,34 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private fun setLauncherIconHidden(hidden: Boolean) {
+        val alias = ComponentName(packageName, "$packageName.LauncherAlias")
+        check(appearance.edit().putBoolean(HIDE_LAUNCHER_ICON_KEY, hidden).commit()) {
+            "无法保存桌面图标设置"
+        }
+        try {
+            packageManager.setComponentEnabledSetting(
+                alias,
+                if (hidden) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                PackageManager.DONT_KILL_APP,
+            )
+        } catch (error: RuntimeException) {
+            appearance.edit().putBoolean(HIDE_LAUNCHER_ICON_KEY, !hidden).commit()
+            contentResolver.notifyChange(LauncherSettingsProvider.URI, null)
+            throw error
+        }
+        contentResolver.notifyChange(LauncherSettingsProvider.URI, null)
+    }
+
     private companion object {
         const val PICKER = 20
+        const val EXTRA_LAUNCHER_ENTRY = "org.coloralive.extra.LAUNCHER_LIBRARY"
         const val AOD_PREVIEW_ASPECT_RATIO = .46f
         const val POSITION_PREVIEW_WALLPAPER = "position-preview-checkerboard.png"
         const val AOD_SNAP_KEY = "aod_center_snap"
         const val HIDE_ACTIVATION_KEY = "hide_activation_status"
+        const val HIDE_LAUNCHER_ICON_KEY = "hide_launcher_icon"
+        const val HIDE_LAUNCHER_ICON_PROMPTED_KEY = "hide_launcher_icon_prompted"
     }
 }

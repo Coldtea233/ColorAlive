@@ -23,10 +23,7 @@ uniform sampler2D homeSource;
 uniform float homeProgress;
 out vec4 color;
 void main() {
-    float distanceFromCenter = length(uv - 0.5);
-    float radius = mix(-0.06, 0.77, homeProgress);
-    float coverage = 1.0 - smoothstep(radius - 0.06, radius + 0.06, distanceFromCenter);
-    color = mix(texture(aodSource, uv), texture(homeSource, uv), coverage);
+    color = mix(texture(aodSource, uv), texture(homeSource, uv), homeProgress);
 }";
 
 unsafe fn program(base: &str) -> Result<Program, String> {
@@ -43,6 +40,7 @@ struct Image { id:u32, width:i32, height:i32 }
 #[derive(Default)]
 struct SailCache {
     photo: Option<(u32, f32)>,
+    raw_ready: bool,
     lock_effect: Option<[f32; 10]>,
     home_effect: Option<[f32; 10]>,
     blur: Option<(usize, f32)>,
@@ -107,6 +105,7 @@ impl Scene {
         self.copy_crop(input,target,aspect,flip,[0.5,0.5,1.]);
     }
     fn copy_crop(&mut self,input:u32,target:usize,aspect:f32,flip:bool,[x,y,scale]:[f32;3]) {
+        if target == 0 { self.sail_cache.raw_ready = false; }
         self.targets[target].bind();self.copy.bind();self.copy.texture("photo",0,input);
         let screen=self.w as f32/self.h as f32;
         let crop=if aspect>screen{[screen/aspect,1.]}else{[1.,aspect/screen]};
@@ -114,9 +113,15 @@ impl Scene {
         self.copy.f("flip",if flip{1.}else{0.});self.quad.draw();
     }
     fn blurred(&mut self,input:u32,radius:f32,limit:f32)->u32 {
-        if radius<2. { return input; }
+        self.blur_texture(input, radius, limit, false)
+    }
+    fn blur_texture(&mut self,input:u32,radius:f32,limit:f32,continuous:bool)->u32 {
+        let minimum = if continuous { 0.5 } else { 2. };
+        if radius < minimum { return input; }
         self.sail_cache.blur = None;
-        let(factor,weights,offsets)=blur::kernel_with_limit(radius,limit);let s=1./factor;
+        let(factor,weights,offsets)=if continuous { blur::continuous_kernel(radius,limit) }
+            else { blur::kernel_with_limit(radius,limit) };
+        let s=1./factor;
         let matrix=[s,0.,0.,0.,s,0.,(1.-s)/2.,(1.-s)/2.,1.];
         self.targets[4].bind();self.down.bind();self.down.f("u_scale",s);self.down.texture("u_photo",0,input);self.quad.draw();
         for (src,dst,horizontal) in [(4,5,1),(5,4,0)] {
@@ -130,14 +135,17 @@ impl Scene {
         self.targets[5].texture
     }
     unsafe fn lock_pass(&mut self,frame:&Frame,strength:f32) {
+        self.lock_pass_from(frame, strength, self.targets[0].texture);
+    }
+    unsafe fn lock_pass_from(&mut self,frame:&Frame,strength:f32,input:u32) {
         if self.lock==6 {
-            self.gaussian_photo_pass(1,strength);
+            self.gaussian_photo_pass(input,1,strength);
             return;
         }
         let effect=self.effect_values(frame,0);
         self.targets[1].bind();
         if self.lock==4 {glClearColor(self.color[0],self.color[1],self.color[2],1.);glClear(0x4000);return;}
-        let p=&mut self.lock_program;p.bind();p.texture("u_lockTex",0,self.targets[0].texture);p.texture("u_texture",0,self.targets[0].texture);
+        let p=&mut self.lock_program;p.bind();p.texture("u_lockTex",0,input);p.texture("u_texture",0,input);
         p.v4("u_display_uv_rect",[0.,0.,1.,1.]);p.v3("u_color",self.color);
         if self.lock==1||self.lock==2 {
             let g=&effect;
@@ -146,13 +154,11 @@ impl Scene {
             p.v2("u_offsetStrength", g[4] * strength, g[5] * strength);
             p.f("u_lineFrequency",40.);p.f("u_lineAmplitude",0.045);
         } else if self.lock==3 {
-            let gray=self.images[1];p.texture("u_grayTex",1,gray.id);p.texture("u_maskTex",2,self.images[2].id);
-            p.v2("u_maskOffset",effect[8],effect[9]);p.f("u_minGray",effect[6]);p.f("u_maskThreshold",effect[7]);
-            p.v2("u_dudv",1./gray.width.max(1) as f32,1./gray.height.max(1) as f32);
+            ground_uniforms(p, self.images[1], self.images[2], &effect, strength);
         }
         self.quad.draw();
     }
-    unsafe fn aod_pass(&mut self,frame:&Frame,decor:u32,direct:bool) {
+    unsafe fn aod_pass(&mut self,frame:&Frame,decor:u32,direct:bool,lens_target:usize) {
         if self.aod<0 {self.targets[2].bind();return;}
         if (1..=5).contains(&self.aod) {
             let Some(f)=self.frame else{self.targets[2].bind();return;};
@@ -189,8 +195,7 @@ impl Scene {
             p.texture("u_grayTex1",1,self.images[3].id);p.f("u_alpha1",frame.0[21]);self.quad.draw();return;
         }
         let l=frame.lens();
-        let target=self.lens_input(frame);
-        let source=self.lens_blur(target,l[0]);
+        let source=self.lens_blur(lens_target,l[0]);
         if direct {
             glBindFramebuffer(0x8D40,0);
             glViewport(0,0,self.w,self.h);
@@ -223,29 +228,63 @@ impl Scene {
             _ => self.lock == self.home - 6,
         }
     }
-    fn lens_input(&mut self, frame: &Frame) -> usize {
-        let [_, _, home_progress] = frame.ratio();
-        let reveal_home = self.lens_source.is_some() && !self.same_screen_source() && home_progress > 0.;
-        if reveal_home && home_progress >= 1. {
+    fn crop_weight(&self, frame: &Frame) -> f32 {
+        if self.images[6].id == 0 { 0. } else { frame.0[SAIL_CROP].clamp(0.,1.) }
+    }
+    fn crop_sail_source(&mut self, target: usize, weight: f32) {
+        let sample=self.images[6];
+        let crop=self.sail_crop.map_or([0.5,0.5,1.],|[x,y,zoom,lx,ly,lzoom]|{
+            [lx+(x-lx)*weight,ly+(y-ly)*weight,1./lzoom+(1./zoom-1./lzoom)*weight]
+        });
+        self.copy_crop(sample.id,target,sample.width as f32/sample.height as f32,true,crop);
+    }
+    unsafe fn lens_input(&mut self, photo: u32, aspect: f32, frame: &Frame) -> usize {
+        let [_, _, home_weight] = frame.ratio();
+        let weight = self.crop_weight(frame);
+        let same_source = self.same_screen_source();
+        if weight >= 1. && home_weight <= 0. {
+            self.crop_sail_source(0, weight);
+            return 0;
+        }
+        let filter = if weight > 0. && same_source && matches!(self.lock, 1..=3 | 6) {
+            Some((false, 1.))
+        } else if weight > 0. || (home_weight > 0. && home_weight < 1.) {
+            self.filter_handoff(home_weight, true)
+        } else {
+            None
+        };
+        if let Some((use_home, strength)) = filter {
+            let input = if weight > 0. {
+                self.crop_sail_source(0, weight);
+                self.targets[0].texture
+            } else {
+                self.sail_photo(photo, aspect)
+            };
+            let strength = strength * (1. - weight);
+            if strength == 0. || (use_home && self.home == 6) || (!use_home && self.lock == 0) {
+                return 0;
+            }
+            return self.transition_effect(frame, input, use_home, strength);
+        }
+
+        self.prepare_sail_sources(photo, aspect, frame, home_weight < 1. || same_source,
+            home_weight > 0. && !same_source);
+        let reveal_home = !same_source && home_weight > 0.;
+        if reveal_home && home_weight >= 1. {
             return 3;
         }
-        let sample = self.images[6];
-        let weight=if self.aod==0 && sample.id!=0 {frame.0[SAIL_CROP].clamp(0.,1.)}else{0.};
         let target=if weight>0. {
-            let crop=self.sail_crop.map_or([0.5,0.5,1.],|[x,y,zoom,lx,ly,lzoom]|{
-                [lx+(x-lx)*weight,ly+(y-ly)*weight,1./lzoom+(1./zoom-1./lzoom)*weight]
-            });
-            // The blur pass needs both of its scratch targets free.
             let crop_target = if reveal_home { 2 } else { 0 };
-            self.copy_crop(sample.id,crop_target,sample.width as f32/sample.height as f32,true,crop);
+            self.crop_sail_source(crop_target, weight);
             crop_target
         }else{1};
         if !reveal_home {
             return target;
         }
 
-        // Reveal a distinct desktop texture inside the moving lens, before warping and blurring.
+        // Distinct photos share the same geometric transform and hand off uniformly.
         let Some(program) = &mut self.lens_source else { return target; };
+        self.sail_cache.raw_ready = false;
         self.targets[0].bind();
         program.bind();
         program.texture("aodSource",0,self.targets[target].texture);
@@ -253,22 +292,25 @@ impl Scene {
         program.v2("crop",1.,1.);
         program.v2("center",0.5,0.5);
         program.f("flip",0.);
-        program.f("homeProgress",home_progress);
+        program.f("homeProgress",home_weight);
         self.quad.draw();
         0
     }
     unsafe fn home_pass(&mut self,frame:&Frame,strength:f32) {
+        self.home_pass_from(frame, strength, self.targets[0].texture);
+    }
+    unsafe fn home_pass_from(&mut self,frame:&Frame,strength:f32,input:u32) {
         if self.home==10 {
-            self.gaussian_photo_pass(3,strength);
+            self.gaussian_photo_pass(input,3,strength);
             return;
         }
         let effect=self.effect_values(frame,10);
         self.targets[3].bind();
         let style=self.home.saturating_sub(6);
         if style==0 {
-            let p=&mut self.home_program;p.bind();p.texture("u_texture",0,self.targets[0].texture);p.v3("u_color",self.color);p.v4("u_display_uv_rect",[0.,0.,1.,1.]);self.quad.draw();return;
+            let p=&mut self.home_program;p.bind();p.texture("u_texture",0,input);p.v3("u_color",self.color);p.v4("u_display_uv_rect",[0.,0.,1.,1.]);self.quad.draw();return;
         }
-        let p=&mut self.home_effect_program;p.bind();p.texture("u_lockTex",0,self.targets[0].texture);p.texture("u_texture",0,self.targets[0].texture);
+        let p=&mut self.home_effect_program;p.bind();p.texture("u_lockTex",0,input);p.texture("u_texture",0,input);
         p.v4("u_display_uv_rect",[0.,0.,1.,1.]);p.v3("u_color",self.color);
         if style==1||style==2 {
             p.f("u_tiling", 1. + (effect[0] - 1.) * strength);
@@ -276,8 +318,7 @@ impl Scene {
             p.v2("u_offsetStrength", effect[4] * strength, effect[5] * strength);
             p.f("u_lineFrequency",40.);p.f("u_lineAmplitude",0.045);
         } else {
-            let gray=self.images[1];p.texture("u_grayTex",1,gray.id);p.texture("u_maskTex",2,self.images[2].id);
-            p.v2("u_maskOffset",effect[8],effect[9]);p.f("u_minGray",effect[6]);p.f("u_maskThreshold",effect[7]);p.v2("u_dudv",1./gray.width.max(1) as f32,1./gray.height.max(1) as f32);
+            ground_uniforms(p, self.images[1], self.images[2], &effect, strength);
         }
         self.quad.draw();
     }
@@ -285,15 +326,26 @@ impl Scene {
         if let Some(values)=self.effects {return values[offset..offset+10].try_into().unwrap();}
         let mut values=[0.;10];values[..8].copy_from_slice(&frame.0[13..21]);values[8..].copy_from_slice(&frame.0[23..25]);values
     }
-    fn gaussian_photo_pass(&mut self,target:usize,strength:f32) {
+    fn gaussian_photo_pass(&mut self,input:u32,target:usize,strength:f32) {
         let radius=(self.w.min(self.h) as f32*0.048).max(2.)*strength;
-        let texture=self.blurred(self.targets[0].texture,radius,12.);
+        let texture=self.blur_texture(input,radius,12.,true);
         self.copy(texture,target,self.w as f32/self.h as f32,false);
     }
-    unsafe fn prepare_sail_sources(&mut self, photo: u32, aspect: f32, frame: &Frame, lock: bool, home: bool) {
+    fn select_sail_photo(&mut self, photo: u32, aspect: f32) {
         if self.sail_cache.photo != Some((photo, aspect)) {
             self.sail_cache = SailCache { photo: Some((photo, aspect)), ..SailCache::default() };
         }
+    }
+    fn sail_photo(&mut self, photo: u32, aspect: f32) -> u32 {
+        self.select_sail_photo(photo, aspect);
+        if !self.sail_cache.raw_ready {
+            self.copy(photo, 0, aspect, true);
+            self.sail_cache.raw_ready = true;
+        }
+        self.targets[0].texture
+    }
+    unsafe fn prepare_sail_sources(&mut self, photo: u32, aspect: f32, frame: &Frame, lock: bool, home: bool) {
+        self.select_sail_photo(photo, aspect);
         let lock_effect = if (1..=3).contains(&self.lock) { self.effect_values(frame, 0) } else { [0.; 10] };
         let home_effect = if (7..=9).contains(&self.home) { self.effect_values(frame, 10) } else { [0.; 10] };
         let draw_lock = lock && self.sail_cache.lock_effect != Some(lock_effect);
@@ -303,7 +355,7 @@ impl Scene {
         }
         let home_photo = self.images[4];
         if draw_lock || (draw_home && home_photo.id == 0) {
-            self.copy(photo, 0, aspect, true);
+            self.sail_photo(photo, aspect);
         }
         if draw_lock {
             self.lock_pass(frame,1.);
@@ -317,23 +369,24 @@ impl Scene {
             self.sail_cache.home_effect = Some(home_effect);
         }
     }
-    fn awake_effect_pass(&self, [aod, lock, home]: [f32; 3]) -> Option<(bool, f32)> {
-        if self.mode == 0 || aod > 0. || lock <= 0. || home <= 0.
-            || self.images[4].id != 0 || !matches!(self.home, 7 | 8 | 10)
-            || !matches!(self.lock, 0 | 1 | 2 | 6) || self.same_screen_source()
-        {
+    fn filter_handoff(&self, progress: f32, sail: bool) -> Option<(bool, f32)> {
+        if self.images[4].id != 0 || self.same_screen_source() {
             return None;
         }
-
-        let progress = home / (lock + home);
-        if self.lock == 0 {
-            return Some((true, progress));
+        filter_strength(self.lock, self.home, progress, sail)
+    }
+    unsafe fn transition_effect(&mut self, frame: &Frame, input: u32, use_home: bool, strength: f32) -> usize {
+        if use_home {
+            self.sail_cache.home_effect = None;
+            if matches!(self.sail_cache.blur, Some((3, _))) { self.sail_cache.blur = None; }
+            self.home_pass_from(frame, strength, input);
+            3
+        } else {
+            self.sail_cache.lock_effect = None;
+            if matches!(self.sail_cache.blur, Some((1, _))) { self.sail_cache.blur = None; }
+            self.lock_pass_from(frame, strength, input);
+            1
         }
-        // Different filters on one photo share an unfiltered midpoint. Only
-        // the current filter samples the photo, so edges never appear twice.
-        let use_home = progress >= 0.5;
-        let strength = (2. * progress - 1.).abs();
-        Some((use_home, strength * strength * (3. - 2. * strength)))
     }
     unsafe fn draw(&mut self,photo:u32,decor:u32,aspect:f32,frame:&Frame) {
         let mut ratio=frame.ratio();
@@ -341,21 +394,25 @@ impl Scene {
         let aod_visible=ratio[0]>0.||lens_visible;
         let lock_visible=ratio[1]>0.||(aod_visible&&self.aod>=0);
         let home_visible=ratio[2]>0.;
-        if let Some((use_home, strength)) = self.awake_effect_pass(ratio) {
-            self.copy(photo, 0, aspect, true);
-            self.sail_cache.blur = None;
-            if use_home {
-                self.home_pass(frame, strength);
-                self.sail_cache.home_effect = None;
-                ratio = [0.,0.,1.];
+        let awake_filter = if self.mode != 0 && ratio[0] == 0. && lock_visible && home_visible {
+            self.filter_handoff(ratio[2] / (ratio[1] + ratio[2]), self.aod == 0)
+        } else {
+            None
+        };
+        let mut lens_target = 0;
+        if lens_visible {
+            lens_target = self.lens_input(photo, aspect, frame);
+        } else if let Some((use_home, strength)) = awake_filter {
+            let input = if self.aod == 0 {
+                self.sail_photo(photo, aspect)
             } else {
-                self.lock_pass(frame, strength);
-                self.sail_cache.lock_effect = None;
-                ratio = [0.,1.,0.];
-            }
+                self.copy(photo, 0, aspect, true);
+                self.targets[0].texture
+            };
+            self.transition_effect(frame, input, use_home, strength);
+            ratio = if use_home { [0.,0.,1.] } else { [0.,1.,0.] };
         } else if self.aod == 0 {
-            self.prepare_sail_sources(photo, aspect, frame, lock_visible,
-                home_visible && (!lens_visible || !self.same_screen_source()));
+            self.prepare_sail_sources(photo, aspect, frame, lock_visible, home_visible);
         } else {
             if lock_visible||home_visible {self.copy(photo,0,aspect,true);}
             if lock_visible{self.lock_pass(frame,1.);}
@@ -367,13 +424,57 @@ impl Scene {
         }
         // The lens is already the final opaque frame unless a tint must still be applied.
         let direct = lens_visible && frame.0[57] <= 0.01;
-        if aod_visible{self.aod_pass(frame,decor,direct);}
+        if aod_visible{self.aod_pass(frame,decor,direct,lens_target);}
         if direct{return;}
         glBindFramebuffer(0x8D40,0);glViewport(0,0,self.w,self.h);self.blend.bind();
         self.blend.texture("u_aod_effect",0,self.targets[2].texture);self.blend.texture("u_lock_effect",1,self.targets[1].texture);self.blend.texture("u_launcher_effect",2,self.targets[3].texture);
         self.blend.v3("u_ratio",ratio);self.blend.f("u_dark_strength",frame.0[57]);self.blend.i("u_support_lock_launcher_blend",frame.0[58] as i32);
         self.blend.i("u_use_lens",if lens_visible{1}else{0});
         self.quad.draw();
+    }
+}
+
+fn ground_uniforms(program: &mut Program, gray: Image, mask: Image, effect: &[f32; 10], strength: f32) {
+    program.texture("u_grayTex", 1, gray.id);
+    program.texture("u_maskTex", 2, mask.id);
+    program.v2("u_maskOffset", effect[8], effect[9]);
+    program.f("u_minGray", ground_level(effect[6], strength));
+    program.f("u_maskThreshold", ground_level(effect[7], strength));
+    program.v2("u_dudv", 1. / gray.width.max(1) as f32, 1. / gray.height.max(1) as f32);
+}
+
+fn ground_level(level: f32, strength: f32) -> f32 {
+    // Sweep the original grain mask while restoring its refraction from zero.
+    level * strength + (1. - strength)
+}
+
+fn filter_strength(lock: i32, home: i32, progress: f32, sail: bool) -> Option<(bool, f32)> {
+    if !matches!(lock, 0..=3 | 6) || !(matches!(home, 7..=10) || sail && home == 6) {
+        return None;
+    }
+    if lock == 0 { return Some((true, progress)); }
+    if home == 6 { return Some((false, 1. - progress)); }
+    // Between different filters, pass through the original image so the
+    // transition never overlays two displaced copies of the same photo.
+    let strength = (2. * progress - 1.).abs();
+    Some((progress >= 0.5, strength * strength * (3. - 2. * strength)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{filter_strength, ground_level};
+
+    #[test]
+    fn original_to_frosted_glass_uses_one_filter_throughout() {
+        for sail in [false, true] {
+            for (progress, expected) in [(0., 1.), (0.25, 0.75), (0.75, 0.25), (1., 0.)] {
+                let (use_home, strength) = filter_strength(0, 9, progress, sail).unwrap();
+                assert!(use_home);
+                assert_eq!(ground_level(0., strength), expected);
+            }
+        }
+        assert_eq!(ground_level(0.4, 0.), 1.);
+        assert_eq!(ground_level(0.4, 1.), 0.4);
     }
 }
 

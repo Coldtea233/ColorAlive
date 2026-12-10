@@ -1,0 +1,60 @@
+name: Android build and release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-java@cf277c60eb25467037889841dfdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools platforms;android-37.1 build-tools;37.0.0 ndk;29.0.14206865
+      - name: Check Rust and build debug APK
+        run: |
+          rustup target add aarch64-linux-android
+          cargo test --locked
+          bash gradlew :app:testDebugUnitTest :app:assembleDebug
+      - name: Upload debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ColorAlive-debug-arm64
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Build and publish signed APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY_DATA: ${{ secrets.OPENALIVE_KEYSTORE_B64 }}
+          OPENALIVE_STORE_PASSWORD: ${{ secrets.OPENALIVE_STORE_PASSWORD }}
+          OPENALIVE_KEYSTORE: ${{ runner.temp }}/openalive.jks
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$OPENALIVE_KEYSTORE"' EXIT
+          test -n "$KEY_DATA"
+          printf '%s' "$KEY_DATA" | base64 -d > "$OPENALIVE_KEYSTORE"
+          bash gradlew :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          "$tools/apksigner" verify "$apk"
+          version=$("$tools/aapt" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          test "$GITHUB_REF_NAME" = "v$version"
+          sha256sum "$apk" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "$apk" SHA256SUMS \
+            --verify-tag --title "ColorAlive $version" --prerelease --notes-file docs/release-notes.md

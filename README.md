@@ -1,6 +1,47 @@
 # ColorAlive
 
+**从息屏到桌面，让同一张照片连贯呈现**
+
 ColorAlive 是面向 ColorOS 的 LSPosed 动态壁纸模块，基于 OpenAlive 的照片壁纸功能，将自选照片贯穿到息屏、锁屏和桌面。原项目见 [Maga-King/OpenAlive](https://github.com/Maga-King/OpenAlive)。
+
+## 动态演示
+
+<p align="center">
+  <img src="docs/showcase/wallpaper-demo.gif" width="280" alt="真机演示：紫色启航球体在息屏、锁屏和桌面之间展开与收拢">
+  <br>
+  <strong>息屏 · 锁屏 · 桌面</strong><br>
+  <sub>启航效果的真机转场</sub>
+</p>
+
+## 界面预览
+
+### 壁纸库
+
+<table align="center">
+  <tr>
+    <th>流光平铺 · COUI</th>
+    <th>紧凑瀑布 · Material</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/showcase/library-carousel.jpg" width="228" alt="COUI 深色模式下横向陈列的壁纸卡片及底部反光"></td>
+    <td align="center"><img src="docs/showcase/library-waterfall.jpg" width="228" alt="Material 亮色模式下三列排列的壁纸缩略图"></td>
+  </tr>
+</table>
+
+### 编辑与设置
+
+<table align="center">
+  <tr>
+    <th>三态编辑</th>
+    <th>息屏位置</th>
+    <th>外观设置</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/showcase/wallpaper-editor.jpg" width="160" alt="壁纸编辑页的三态预览、取样区域与模糊半径设置"></td>
+    <td align="center"><img src="docs/showcase/aod-position.jpg" width="200" alt="拖动启航球体调整息屏位置，并通过中轴线居中吸附"></td>
+    <td align="center"><img src="docs/showcase/settings.jpg" width="200" alt="显示模式、主题、界面风格、莫奈取色和各息屏样式的位置设置"></td>
+  </tr>
+</table>
 
 ## 功能
 

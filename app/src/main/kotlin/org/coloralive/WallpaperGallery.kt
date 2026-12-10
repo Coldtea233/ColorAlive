@@ -127,10 +127,16 @@ internal fun WallpaperGallery(
     onScrolledChange: (Boolean) -> Unit,
     revealId: Long?,
     onRevealed: (Long) -> Unit,
+    showEmptyPrompt: Boolean = true,
+    reserveBottom: Dp = 0.dp,
 ) {
     val reportScroll by rememberUpdatedState(onScrolledChange)
     if (entries.isEmpty()) {
         LaunchedEffect(Unit) { reportScroll(false) }
+        if (!showEmptyPrompt) {
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding))
+            return
+        }
         Column(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
         ) {
@@ -171,7 +177,7 @@ internal fun WallpaperGallery(
                 snapshotFlow { scroll.value > 0 }.collect { reportScroll(it) }
             }
             Column(Modifier.fillMaxSize().styleScroll(scroll).padding(padding)
-                .padding(top = flowOuterTop, bottom = if (materialUi) 76.dp else flowOuterBottom)) {
+                .padding(top = flowOuterTop, bottom = (if (materialUi) 76.dp else flowOuterBottom) + reserveBottom)) {
                 key(entries.size) {
                     FlowGallery(entries, activeId, busy, onApply, onEdit, cardWidth, revealId, onRevealed)
                 }
@@ -198,7 +204,7 @@ internal fun WallpaperGallery(
         modifier = Modifier.fillMaxSize().consumeWindowInsets(padding),
         contentPadding = PaddingValues(
             top = padding.calculateTopPadding() + 8.dp,
-            bottom = padding.calculateBottomPadding() + if (materialUi) 84.dp else 20.dp,
+            bottom = padding.calculateBottomPadding() + (if (materialUi) 84.dp else 20.dp) + reserveBottom,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         overscrollEffect = overscroll,

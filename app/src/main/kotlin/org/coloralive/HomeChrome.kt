@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.itos.coui.effect.CouiFloatingRenderer
 import com.itos.coui.effect.couiButtonFeedback
+import com.itos.coui.floatingactionbutton.Fab
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.navigation.CouiNavigationBarAction
 import com.itos.coui.navigation.CouiNavigationBarDefaults
@@ -217,6 +218,33 @@ internal fun MaterialAddButton(onClick: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
         Icon(Icons.Filled.Add, "添加壁纸")
+    }
+}
+
+@Composable
+internal fun LauncherAddButton(onClick: () -> Unit) {
+    if (materialUi) {
+        MaterialAddButton(onClick)
+        return
+    }
+    if (Build.VERSION.SDK_INT >= 34) {
+        val renderer = remember { runCatching { CouiFloatingRenderer.standalone() }.getOrNull() }
+        if (renderer != null) {
+            Fab(onClick = onClick, renderer = renderer) {
+                HomeIcon(Icons.Filled.Add, null, Color.White, size = 30.dp)
+            }
+            return
+        }
+    }
+    val source = remember { MutableInteractionSource() }
+    Box(
+        Modifier.size(56.dp).clip(CircleShape)
+            .background(CouiTheme.colorScheme.controlAccent)
+            .couiButtonFeedback(CouiTheme.isDark, source, enabled = true)
+            .clickable(source, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        HomeIcon(Icons.Filled.Add, "添加壁纸", Color.White, size = 30.dp)
     }
 }
 

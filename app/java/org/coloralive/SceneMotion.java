@@ -34,6 +34,8 @@ final class SceneMotion {
     private final float aodBlurRadius;
     private final Random random=new Random();
     private AnimatorSet animation;
+    private ValueAnimator sailHomeHandoff;
+    private float sailHomeWeight;
     private ObjectAnimator positionX,positionY;
     private float positionStartX,positionStartY;
     private long lastFrame;
@@ -59,7 +61,10 @@ final class SceneMotion {
         this.textureTracks=textureTracks;
         this.aodBlurRadius=aodBlurRadius;
         this.mode=mode;this.aod=aod;this.lock=lock;this.home=home;
-        expandedScale="2.33".equals(new DecimalFormat("#.##").format((double)height/width))?1.3f:1.24f;
+        double aspect = (double) height / width;
+        float officialScale = "2.33".equals(new DecimalFormat("#.##").format(aspect)) ? 1.3f : 1.24f;
+        // Keep the final lens edge (including its feather) outside every corner.
+        expandedScale = Math.max(officialScale, (float) (Math.hypot(1, aspect) * .5 + .002));
         matrices=new SceneMatrices(width,height);
         values[mode]=1;
         System.arraycopy(lensState(mode),0,values,LENS,10);
@@ -190,8 +195,13 @@ final class SceneMotion {
         return tr<2?Math.max(a[tr],l[tr]):tr<4?Math.max(a[tr],h[tr]):Math.max(l[tr],h[tr]);
     }
     boolean isAwakeEffectHandoff(int next) {
-        return mode!=0 && next!=0 && mode!=next && values[0]==0
-                && (home==7 || home==8 || home==10);
+        return mode!=0 && next!=0 && mode!=next && (aod==0 || values[0]==0)
+                && home>=7 && home<=10;
+    }
+    float weight(int scene) {
+        if (sailHomeHandoff == null || scene == 0) return values[scene];
+        float transferred = values[1] * sailHomeWeight;
+        return scene == 1 ? values[1] - transferred : values[2] + transferred;
     }
     boolean awakeEffectHandoff() {
         return awakeEffectHandoff;
@@ -199,9 +209,16 @@ final class SceneMotion {
     // Also used by the on-device differential test to seek the real Android animators.
     AnimatorSet prepare(int next) {
         if(next<0||next>2)throw new IllegalArgumentException("scene "+next);
-        boolean interrupted=animation!=null&&animation.isStarted();
         if(!active())lastFrame=0;
         if(animation!=null)animation.cancel();
+        if(sailHomeHandoff!=null){
+            sailHomeHandoff.cancel();
+            float homeWeight = weight(2);
+            values[1] = weight(1);
+            values[2] = homeWeight;
+            sailHomeHandoff=null;
+            sailHomeWeight=0;
+        }
         int previous=mode,tr=transition(previous,next);
         if(aod==0 && previous==2 && values[0]==0 && !awakeEffectHandoff){
             // Match the desktop pose that was actually drawn before folding back to AOD.
@@ -226,17 +243,43 @@ final class SceneMotion {
             }));
         }
         animation=new AnimatorSet();animation.playTogether(tracks);
-        if(previous==0&&!interrupted)animation.setStartDelay(150);
         mode=next;return animation;
     }
-    void change(int next){if(mode!=next)prepare(next).start();}
+    void change(int next){
+        if(mode==next)return;
+        if(aod==0 && mode==1 && next==2 && values[0]>0 && transitionActive()){
+            // Keep the running wake geometry, including its exact velocity.
+            mode=2;
+            awakeEffectHandoff=true;
+            sailHomeHandoff=ValueAnimator.ofFloat(0,1);
+            sailHomeHandoff.setDuration(blendDuration(4));
+            sailHomeHandoff.setInterpolator(EASE);
+            sailHomeHandoff.addUpdateListener(a->sailHomeWeight=(float)a.getAnimatedValue());
+            sailHomeHandoff.start();
+            return;
+        }
+        prepare(next).start();
+    }
     /** Switch composition owner without creating a second texture timeline. */
     void preserveMode(int next){mode=next;}
-    void finish(){if(animation!=null)animation.end();}
-    boolean active(){return animation!=null&&animation.isStarted()||aod==0&&mode==0;}
-    boolean transitionActive(){return animation!=null&&animation.isStarted();}
-    void pause(boolean paused){lastFrame=0;if(animation!=null){if(paused)animation.pause();else animation.resume();}}
-    void close(){if(animation!=null)animation.cancel();lastFrame=0;}
+    void finish(){
+        if(animation!=null)animation.end();
+        if(sailHomeHandoff!=null)sailHomeHandoff.end();
+    }
+    boolean active(){return transitionActive()||aod==0&&mode==0;}
+    boolean transitionActive(){
+        return animation!=null&&animation.isStarted()||sailHomeHandoff!=null&&sailHomeHandoff.isStarted();
+    }
+    void pause(boolean paused){
+        lastFrame=0;
+        if(animation!=null){if(paused)animation.pause();else animation.resume();}
+        if(sailHomeHandoff!=null){if(paused)sailHomeHandoff.pause();else sailHomeHandoff.resume();}
+    }
+    void close(){
+        if(animation!=null)animation.cancel();
+        if(sailHomeHandoff!=null)sailHomeHandoff.cancel();
+        lastFrame=0;
+    }
     void advance(long frameNanos) {
         advance(frameNanos,1f);
     }
@@ -273,7 +316,10 @@ final class SceneMotion {
         matrices.write(values);
         floats.position(0);
         floats.put(values);
-        if(mode==2 && values[1]>0 && !awakeEffectHandoff && (aod!=0 || values[0]==0)) {
+        if(sailHomeHandoff!=null){
+            floats.put(1,weight(1));
+            floats.put(2,weight(2));
+        }else if(mode==2 && values[1]>0 && !awakeEffectHandoff && (aod!=0 || values[0]==0)) {
             // The desktop owns the awake portion on unlock. Keep the AOD weight
             // so a direct fingerprint unlock can finish its expansion.
             floats.put(1,0);

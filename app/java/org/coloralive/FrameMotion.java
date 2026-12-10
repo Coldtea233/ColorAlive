@@ -66,9 +66,8 @@ final class FrameMotion {
         // A paired photo has the same full-screen endpoint on lock and home.
         // Fingerprint KEYGUARD -> UNLOCK must not restart an in-flight expansion.
         if(paired&&mode!=0&&next!=0){mode=next;return;}
-        boolean interrupted=active();int previous=mode;
         AnimatorSet a=prepare(next,common.blendDuration(SceneMotion.transition(mode,next)));
-        if(previous==0&&!interrupted)a.setStartDelay(150);a.start();
+        a.start();
     }
     void finish(){if(animation!=null)animation.end();}
     void pause(boolean paused){if(animation!=null){if(paused)animation.pause();else animation.resume();}}

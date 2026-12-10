@@ -1,6 +1,7 @@
 package org.coloralive
 
 import org.json.JSONArray
+import java.io.File
 import java.io.IOException
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -10,9 +11,17 @@ internal object ProjectUpdates {
     const val project = "https://github.com/$repository"
     const val releases = "$project/releases"
     private const val endpoint = "https://api.github.com/repos/$repository/releases?per_page=30"
-    private val tagPattern = Regex("""v?(\d+)\.(\d+)\.(\d+)(?:-(preview)(?:[.-](\d+))?)?""")
+    private val tagPattern = Regex(
+        """^v?(\d+)\.(\d+)\.(\d+)(?:[- .]?(preview|beta|debug)(?:[.-]?(\d+))?)?$""",
+        RegexOption.IGNORE_CASE,
+    )
 
-    data class Release(val tag: String, val version: Version) {
+    data class Release(
+        val tag: String,
+        val version: Version,
+        val apkName: String? = null,
+        val apkUrl: String? = null,
+    ) {
         val url: String get() = "$releases/tag/$tag"
     }
 
@@ -35,6 +44,37 @@ internal object ProjectUpdates {
         return Version(major, minor, patch, preview)
     }
 
+    fun download(release: Release, destination: File) {
+        val source = release.apkUrl ?: throw IOException("该版本没有可下载的 APK")
+        destination.parentFile?.mkdirs()
+        val partial = File(destination.parentFile, "${destination.name}.part")
+        if (partial.exists()) partial.delete()
+        val connection = URL(source).openConnection() as HttpsURLConnection
+        try {
+            connection.connectTimeout = 15000
+            connection.readTimeout = 30000
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("Accept", "application/vnd.android.package-archive")
+            connection.setRequestProperty("User-Agent", "ColorAlive")
+            val status = connection.responseCode
+            if (status !in 200..299) throw IOException("下载 APK 失败：HTTP $status")
+            connection.inputStream.use { input ->
+                partial.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!partial.isFile || partial.length() == 0L) {
+                throw IOException("下载的 APK 为空")
+            }
+            if (destination.exists()) destination.delete()
+            if (!partial.renameTo(destination)) {
+                partial.copyTo(destination, overwrite = true)
+                partial.delete()
+            }
+        } finally {
+            connection.disconnect()
+            if (partial.exists()) partial.delete()
+        }
+    }
+
     fun latest(): Release? {
         val connection = URL(endpoint).openConnection() as HttpsURLConnection
         try {
@@ -50,11 +90,46 @@ internal object ProjectUpdates {
                 .filterNot { it.optBoolean("draft") }
                 .mapNotNull { entry ->
                     val tag = entry.optString("tag_name")
-                    version(tag)?.let { Release(tag, it) }
+                    version(tag)?.let { parsed ->
+                        val apk = entry.optJSONArray("assets")
+                            ?.let(::selectApk)
+                        Release(
+                            tag = tag,
+                            version = parsed,
+                            apkName = apk?.first,
+                            apkUrl = apk?.second,
+                        )
+                    }
                 }
                 .maxByOrNull { it.version }
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun selectApk(assets: JSONArray): Pair<String, String>? {
+        val candidates = (0 until assets.length())
+            .mapNotNull { assets.optJSONObject(it) }
+            .mapNotNull { asset ->
+                val name = asset.optString("name")
+                val url = asset.optString("browser_download_url")
+                if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://")) {
+                    name to url
+                } else {
+                    null
+                }
+            }
+        return candidates
+            .sortedWith(
+                compareByDescending<Pair<String, String>> { (name, _) ->
+                    val lower = name.lowercase()
+                    when {
+                        "arm64" in lower || "aarch64" in lower -> 3
+                        "universal" in lower -> 2
+                        else -> 1
+                    }
+                }.thenByDescending { (name, _) -> "debug" in name.lowercase() },
+            )
+            .firstOrNull()
     }
 }

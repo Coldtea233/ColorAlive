@@ -124,7 +124,9 @@ final class RenderLoop {
         mode=next;
         if(textureMotion!=null){
             // The native pass brings in the filter while keeping its glass pattern fixed.
-            boolean settleHiddenTexture=motion!=null&&motion.isAwakeEffectHandoff(next)&&motion.values[next]<=0;
+            boolean settleHiddenTexture=motion!=null&&motion.weight(next)<=0
+                    &&(motion.isAwakeEffectHandoff(next)
+                        ||renderedOptions.sail()&&next==2&&renderedOptions.lock!=renderedOptions.home-6);
             textureMotion.change(next,animate,settleHiddenTexture);
             textureMotion.pause(next==0&&!renderingVisible());
         }
