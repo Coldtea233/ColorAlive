@@ -16,7 +16,7 @@ internal object ProjectUpdates {
     const val releases = "$project/releases"
     private const val endpoint = "https://api.github.com/repos/$repository/releases?per_page=30"
     private val tagPattern = Regex(
-        """^v?(\d+)\.(\d+)\.(\d+)(?:[- .]?(preview|beta|debug)(?:[.-]?(\d+))?)?$""",
+        """^v?(\d+)\.(\d+)\.(\d+)(?:(?:[- .]?(preview|beta|debug)(?:[.-]?(\d+))?)|(?:[- .]?r(\d+)))?$""",
         RegexOption.IGNORE_CASE,
     )
     private val sha256Pattern = Regex("sha256:([0-9a-f]{64})", RegexOption.IGNORE_CASE)
@@ -34,9 +34,11 @@ internal object ProjectUpdates {
 
     class InvalidDownload : IOException("下载的安装包不完整或校验失败")
 
-    data class Version(val major: Int, val minor: Int, val patch: Int, val preview: Int?) : Comparable<Version> {
+    data class Version(
+        val major: Int, val minor: Int, val patch: Int, val preview: Int?, val revision: Int,
+    ) : Comparable<Version> {
         override fun compareTo(other: Version): Int = compareValuesBy(
-            this, other, { it.major }, { it.minor }, { it.patch }, { it.preview == null }, { it.preview },
+            this, other, { it.major }, { it.minor }, { it.patch }, { it.preview == null }, { it.preview }, { it.revision },
         )
     }
 
@@ -50,7 +52,8 @@ internal object ProjectUpdates {
             groups[5] == null -> 0
             else -> groups[5]?.value?.toIntOrNull() ?: return null
         }
-        return Version(major, minor, patch, preview)
+        val revision = groups[6]?.let { it.value.toIntOrNull() ?: return null } ?: 0
+        return Version(major, minor, patch, preview, revision)
     }
 
     fun download(release: Release, destination: File, onProgress: (Long, Long) -> Unit) {

@@ -279,8 +279,12 @@ final class RenderLoop {
             auxiliary[6]=loadPhoto(sample,false,photos==null?null:photos[3]);
             NativeScene.texture(scene,6,auxiliary[6],homeWidth,homeHeight);
             if(sample.equals(options.sailOriginal)){
-                NativeScene.sailCrop(scene,options.sailCropX,options.sailCropY,options.sailCropZoom,
-                    options.lockCropX,options.lockCropY,options.lockCropZoom,options.sailSquare);
+                // Clamp older square selections to the restored display-aspect viewport.
+                PhotoViewport selection=new PhotoViewport();
+                selection.dimensions(homeWidth,homeHeight,width,height);
+                selection.restore(options.sailCropX,options.sailCropY,options.sailCropZoom);
+                NativeScene.sailCrop(scene,selection.centerX(),selection.centerY(),selection.zoom(),
+                    options.lockCropX,options.lockCropY,options.lockCropZoom);
             }
         }
         if(separateHome(options)){

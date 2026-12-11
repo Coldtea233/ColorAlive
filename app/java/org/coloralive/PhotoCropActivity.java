@@ -8,9 +8,8 @@ import android.widget.Toast;
 import androidx.activity.ComponentActivity;
 import java.io.*;
 
-/** Fixed-aspect crop for either the display or a square AOD selection. */
+/** Fixed display-aspect crop. */
 public final class PhotoCropActivity extends ComponentActivity {
-    static final String SQUARE = "square";
     private final PhotoViewport viewport=new PhotoViewport();
     private String source;
     private Bitmap bitmap;
@@ -24,7 +23,7 @@ public final class PhotoCropActivity extends ComponentActivity {
         source=getIntent().getStringExtra("photo");
         if(source==null||!source.matches("library-(source|crop)-[A-Za-z0-9._-]+")||!new File(getFilesDir(),source).isFile()){finish();return;}
         Point screen=new Point();getWindowManager().getDefaultDisplay().getRealSize(screen);
-        cropWidth=screen.x;cropHeight=getIntent().getBooleanExtra(SQUARE,false)?screen.x:screen.y;
+        cropWidth=screen.x;cropHeight=screen.y;
         Bundle selection=state==null?getIntent().getExtras():state;
         if(selection!=null)viewport.restore(selection.getFloat("x",.5f),selection.getFloat("y",.5f),selection.getFloat("zoom",1));
         cropView = new CropView();

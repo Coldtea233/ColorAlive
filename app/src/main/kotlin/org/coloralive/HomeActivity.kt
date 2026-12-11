@@ -189,7 +189,7 @@ class HomeActivity : ComponentActivity() {
                 put("${role}_x", data.getFloatExtra("x", .5f).toDouble())
                 put("${role}_y", data.getFloatExtra("y", .5f).toDouble())
                 put("${role}_zoom", data.getFloatExtra("zoom", 1f).toDouble())
-                if (isAodCrop(role)) put("${role}_square", true)
+                remove("${role}_square")
                 if (role == "photo") put("thumbnail", thumb)
                 if (role == "home_photo") put("home_follow_lock", false)
                 if (role == "frame_photo") put("frame_pair", true)
@@ -585,20 +585,15 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun openCrop(source: String, config: JSONObject?, restore: Boolean) {
-        val square = isAodCrop(cropRole)
         cropSource = source
         cropPhoto.launch(Intent(this, PhotoCropActivity::class.java).putExtra("photo", source).apply {
-            putExtra(PhotoCropActivity.SQUARE, square)
-            if (restore && config != null && (!square || config.optBoolean("${cropRole}_square"))) {
+            if (restore && config != null) {
                 putExtra("x", config.optDouble("${cropRole}_x", .5).toFloat())
                 putExtra("y", config.optDouble("${cropRole}_y", .5).toFloat())
                 putExtra("zoom", config.optDouble("${cropRole}_zoom", 1.0).toFloat())
             }
         })
     }
-
-    private fun isAodCrop(role: String) =
-        role == "sail_sample" || role == "frame_photo" || role == "frame_shared"
 
     private fun availableCropSource(vararg names: String): String? = names.firstOrNull {
         it.matches(Regex("library-(source|crop)-[A-Za-z0-9._-]+")) && File(filesDir, it).isFile

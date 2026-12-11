@@ -73,7 +73,7 @@ final class SceneOptions {
         String source=config.optString("sail_sample_source","");
         sailSquare=config.optBoolean("sail_sample_square");
         boolean original=source.matches("library-source-[A-Za-z0-9._-]+")&&source.equals(photoSource);
-        boolean currentCrop=sailSquare&&source.equals(photo)&&photo.matches("library-crop-[A-Za-z0-9._-]+");
+        boolean currentCrop=source.equals(photo)&&photo.matches("library-crop-[A-Za-z0-9._-]+");
         sailOriginal=original||currentCrop?source:"";
         sailCropX=finite((float)config.optDouble("sail_sample_x",.5),0,1,.5f);
         sailCropY=finite((float)config.optDouble("sail_sample_y",.5),0,1,.5f);
