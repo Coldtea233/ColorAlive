@@ -1,7 +1,7 @@
 package org.coloralive;
 
-/** Compile-time switch: production builds contain no routine trace calls. */
+/** Keep detailed renderer traces in debug builds only. */
 final class Diagnostics {
-    static final boolean TRACE=false;
+    static final boolean TRACE=BuildConfig.DEBUG;
     private Diagnostics(){}
 }

@@ -122,16 +122,43 @@ impl Scene {
         let(factor,weights,offsets)=if continuous { blur::continuous_kernel(radius,limit) }
             else { blur::kernel_with_limit(radius,limit) };
         let s=1./factor;
-        let matrix=[s,0.,0.,0.,s,0.,(1.-s)/2.,(1.-s)/2.,1.];
-        self.targets[4].bind();self.down.bind();self.down.f("u_scale",s);self.down.texture("u_photo",0,input);self.quad.draw();
+        let mut matrix=[s,0.,0.,0.,s,0.,(1.-s)/2.,(1.-s)/2.,1.];
+        let mut min = [(1.-s)/2.; 2];
+        let mut max = [(1.+s)/2.; 2];
+        let viewport = if continuous {
+            // The blur targets are full-sized. Linear filtering must stay inside
+            // the texel-aligned image drawn into their otherwise cleared area.
+            let (x, width, left, right) = blur::sample_axis(self.w, s);
+            let (y, height, bottom, top) = blur::sample_axis(self.h, s);
+            let (w, h) = (self.w as f32, self.h as f32);
+            matrix = [width as f32/w,0.,0.,0.,height as f32/h,0.,x as f32/w,y as f32/h,1.];
+            min = [left, bottom];
+            max = [right, top];
+            Some((x, y, width, height))
+        } else {
+            None
+        };
+        let bind_downsample = |target: &Target| {
+            target.bind();
+            if let Some((x, y, width, height)) = viewport {
+                unsafe { glViewport(x, y, width, height) };
+            }
+        };
+        let draw_scale = if continuous { 1. } else { s };
+        bind_downsample(&self.targets[4]);
+        self.down.bind();self.down.f("u_scale",draw_scale);self.down.texture("u_photo",0,input);self.quad.draw();
         for (src,dst,horizontal) in [(4,5,1),(5,4,0)] {
-            self.targets[dst].bind();self.gaussian.bind();self.gaussian.texture("u_blur_texture",0,self.targets[src].texture);
-            self.gaussian.f("u_scale",s);self.gaussian.m3("u_texture_matrix",&matrix);
+            bind_downsample(&self.targets[dst]);
+            self.gaussian.bind();self.gaussian.texture("u_blur_texture",0,self.targets[src].texture);
+            self.gaussian.f("u_scale",draw_scale);self.gaussian.m3("u_texture_matrix",&matrix);
             self.gaussian.array("u_weights",&weights);self.gaussian.array("u_offsets",&offsets);self.gaussian.i("u_radius",weights.len() as i32);
             self.gaussian.i("u_horizontal",horizontal);self.gaussian.v2("u_step",1./self.w as f32,1./self.h as f32);
-            self.gaussian.f("u_texture_min",(1.-s)/2.);self.gaussian.f("u_texture_max",(1.+s)/2.);self.quad.draw();
+            self.gaussian.v2("u_texture_min",min[0],min[1]);self.gaussian.v2("u_texture_max",max[0],max[1]);
+            self.quad.draw();
         }
-        self.targets[5].bind();self.up.bind();self.up.texture("u_photo",0,self.targets[4].texture);self.up.m3("u_texture_matrix",&matrix);self.quad.draw();
+        self.targets[5].bind();self.up.bind();self.up.texture("u_photo",0,self.targets[4].texture);self.up.m3("u_texture_matrix",&matrix);
+        let (min, max) = if continuous { (min, max) } else { ([0.; 2], [1.; 2]) };
+        self.up.v2("u_texture_min",min[0],min[1]);self.up.v2("u_texture_max",max[0],max[1]);self.quad.draw();
         self.targets[5].texture
     }
     unsafe fn lock_pass(&mut self,frame:&Frame,strength:f32) {

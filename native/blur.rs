@@ -20,9 +20,27 @@ pub(crate) fn continuous_kernel(radius:f32,limit:f32)->(f32,Vec<f32>,Vec<f32>) {
     for i in (1..extent).step_by(2){let s=weights[i]+weights[i+1];paired.push(s);offsets.push((i as f32*weights[i]+(i+1) as f32*weights[i+1])/s);}
     ((radius/limit).max(1.),paired,offsets)
 }
+
+pub(crate) fn sample_axis(size: i32, scale: f32) -> (i32, i32, f32, f32) {
+    let length = (size as f32 * scale).round().clamp(1., size as f32) as i32;
+    let start = (size - length) / 2;
+    let size = size as f32;
+    (start, length, (start as f32 + 0.5) / size, ((start + length) as f32 - 0.5) / size)
+}
+
 #[cfg(test)]mod tests {
  use super::*;
  #[test]fn normalized(){for r in [0.,1.,2.,9.,12.,16.,22.]{let(s,w,o)=kernel(r);assert!((w[0]+2.*w.iter().skip(1).sum::<f32>()-1.).abs()<0.00001);assert_eq!(w.len(),o.len());assert!(s>=1.);}}
+ #[test]
+ fn downsample_bounds_are_written_texel_centers() {
+     for (size, scale) in [(1, 0.25), (1080, 0.23), (2411, 0.23), (1080, 1.)] {
+         let (start, length, min, max) = sample_axis(size, scale);
+         for (uv, expected) in [(min, start), (max, start + length - 1)] {
+             let texel = uv * size as f32 - 0.5;
+             assert!((texel - expected as f32).abs() < 0.0002);
+         }
+     }
+ }
  #[test]
  fn animated_blur_starts_at_identity() {
      let mut previous_center = 1.;

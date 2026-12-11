@@ -530,8 +530,8 @@ uniform float u_offsets[50];
 uniform int u_radius;
 uniform bool u_horizontal;
 uniform vec2 u_step;
-uniform float u_texture_min;
-uniform float u_texture_max;
+uniform vec2 u_texture_min;
+uniform vec2 u_texture_max;
 
 out vec4 fragColor;
 
@@ -543,7 +543,7 @@ vec4 gassian() {
     vec3 sum;
     for (int i = 0; i < u_radius; i++) {
         if (i == 0) {
-            sum = texture(u_blur_texture, v_texCoord).rgb * u_weights[0];
+            sum = texture(u_blur_texture, getTextureCoord(v_texCoord.x, v_texCoord.y)).rgb * u_weights[0];
         } else {
             if (u_horizontal) {
                 sum += texture(u_blur_texture, getTextureCoord(v_texCoord.x + u_offsets[i] * u_step.x, v_texCoord.y)).rgb * u_weights[i];
@@ -579,10 +579,12 @@ precision highp float;
 
 in vec2 v_texCoord;
 uniform sampler2D u_photo;
+uniform vec2 u_texture_min;
+uniform vec2 u_texture_max;
 out vec4 fragColor;
 
 void main () {
-    fragColor = vec4(texture(u_photo, vec2(v_texCoord)).xyz, 1.0);
+    fragColor = vec4(texture(u_photo, clamp(v_texCoord, u_texture_min, u_texture_max)).rgb, 1.0);
 }"####),
 "shader/blur/up_sample_vertex.glsl" => Some(r####"#version 300 es
 

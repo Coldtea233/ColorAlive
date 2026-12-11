@@ -17,6 +17,7 @@ final class FrameMotion {
     private final float aodBlurRadius;
     private final int width,height;
     private final boolean paired;
+    private int durationPercent=AnimationDuration.DEFAULT_PERCENT;
     private int mode;
     private AnimatorSet animation;
     private ObjectAnimator positionX,positionY;
@@ -59,15 +60,19 @@ final class FrameMotion {
         blend.setDuration(tr<4||style.id!=1?Math.max(style.durations[tr],commonBlendDuration):commonBlendDuration);
         blend.setInterpolator(tr==2||tr==3?EASE:LINEAR);
         blend.addUpdateListener(a->{float t=(float)a.getAnimatedValue();for(int i=0;i<3;i++)ratios[i]=from[i]+((i==next?1:0)-from[i])*t;});
-        tracks.add(blend);animation=new AnimatorSet();animation.playTogether(tracks);mode=next;return animation;
+        tracks.add(blend);
+        AnimationDuration.scaleTracks(tracks,durationPercent);
+        animation=new AnimatorSet();animation.playTogether(tracks);mode=next;return animation;
     }
-    void change(int next,SceneMotion common){
+    void setDurationPercent(int percent){durationPercent=percent;}
+    void change(int next,SceneMotion common){change(next,common,0);}
+    void change(int next,SceneMotion common,long animationElapsed){
         if(next==mode)return;
         // A paired photo has the same full-screen endpoint on lock and home.
         // Fingerprint KEYGUARD -> UNLOCK must not restart an in-flight expansion.
         if(paired&&mode!=0&&next!=0){mode=next;return;}
         AnimatorSet a=prepare(next,common.blendDuration(SceneMotion.transition(mode,next)));
-        a.start();
+        AnimationTimeline.start(a,animationElapsed);
     }
     void finish(){if(animation!=null)animation.end();}
     void pause(boolean paused){if(animation!=null){if(paused)animation.pause();else animation.resume();}}

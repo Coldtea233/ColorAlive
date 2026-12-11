@@ -6,20 +6,20 @@ import static org.junit.Assert.*;
 public final class WallpaperTimingTest {
     private static final long SECOND = 1_000_000_000L;
 
-    @Test public void stopAfterExactlyOneSecondWithIrregularFrames() {
+    @Test public void stopAfterExactlyThreeSecondsWithIrregularFrames() {
         AodMotionWindow window = new AodMotionWindow();
         window.enter();
         assertTrue(window.begin(SECOND));
         long[] frames = {SECOND, SECOND + 13_000_000L, SECOND + 114_000_000L,
-                SECOND + 508_000_000L, 2 * SECOND + 23_000_000L, 3 * SECOND};
+                SECOND + 508_000_000L, 2 * SECOND, SECOND + 3 * SECOND};
         float total = 0;
         for (int i = 1; i < frames.length; i++) total += window.equivalentSeconds(frames[i - 1], frames[i]);
-        assertEquals(2f / 3, total, .000001f);
-        assertTrue(window.running(2 * SECOND - 1));
-        assertFalse(window.running(2 * SECOND));
-        assertEquals(0, window.equivalentSeconds(2 * SECOND, 3 * SECOND), 0);
+        assertEquals(2f, total, .000001f);
+        assertTrue(window.running(SECOND + 3 * SECOND - 1));
+        assertFalse(window.running(SECOND + 3 * SECOND));
+        assertEquals(0, window.equivalentSeconds(SECOND + 3 * SECOND, 4 * SECOND), 0);
         window.leave();
-        assertEquals(0, window.equivalentSeconds(SECOND, 2 * SECOND), 0);
+        assertEquals(0, window.equivalentSeconds(SECOND, 4 * SECOND), 0);
     }
 
     @Test public void quadraticBrakeKeepsItsEntryAngleAndVelocityAcrossMissedFrames() {
@@ -28,11 +28,11 @@ public final class WallpaperTimingTest {
         window.anchor(-120f, -40f);
         assertTrue(window.begin(SECOND));
         assertEquals(-120f, window.angleAt(SECOND), .00001f);
-        assertEquals(-129.79167f, window.angleAt(SECOND + SECOND / 4), .00001f);
-        assertEquals(-138.33333f, window.angleAt(SECOND + SECOND / 2), .00001f);
+        assertEquals(-149.375f, window.angleAt(SECOND + 3 * SECOND / 4), .00001f);
+        assertEquals(-175f, window.angleAt(SECOND + 3 * SECOND / 2), .00001f);
+        assertEquals(-200f, window.angleAt(SECOND + 3 * SECOND), .00002f);
         window.anchor(-160f, -20f);
-        assertEquals(-146.66667f, window.angleAt(2 * SECOND), .00002f);
-        assertEquals(window.angleAt(2 * SECOND), window.angleAt(20 * SECOND), 0);
+        assertEquals(-200f, window.angleAt(SECOND + 4 * SECOND), 0);
     }
 
     @Test public void delayedFirstAodFrameStillGetsTheFullBrakeAndDoesNotRestart() {
@@ -44,12 +44,23 @@ public final class WallpaperTimingTest {
         assertEquals(-120f, window.angleAt(firstVisibleFrame), 0);
         assertTrue(window.begin(firstVisibleFrame));
         assertFalse(window.begin(firstVisibleFrame + SECOND / 4));
-        assertTrue(window.angleAt(firstVisibleFrame + SECOND / 2) < -135f);
-        assertFalse(window.running(firstVisibleFrame + SECOND));
-        assertEquals(window.angleAt(firstVisibleFrame + SECOND),
-                window.angleAt(firstVisibleFrame + 3 * SECOND), 0);
+        assertTrue(window.angleAt(firstVisibleFrame + 3 * SECOND / 2) < -170f);
+        assertFalse(window.running(firstVisibleFrame + 3 * SECOND));
+        assertEquals(window.angleAt(firstVisibleFrame + 3 * SECOND),
+                window.angleAt(firstVisibleFrame + 4 * SECOND), 0);
         window.leave();
-        assertFalse(window.begin(firstVisibleFrame + 3 * SECOND));
+        assertFalse(window.begin(firstVisibleFrame + 4 * SECOND));
+    }
+
+    @Test public void panoramicAodTransitionCoversTheLongerBrakeWindow() {
+        AodTransitionWindow minimum = AodTransitionWindow.prepare(
+                true, "PROCESS_TYPE_PANORAMIC_AOD", false, 500);
+        assertNotNull(minimum);
+        assertEquals(AodMotionWindow.DURATION_MS, minimum.screenMs);
+        assertEquals(3_500, AodTransitionWindow.prepare(
+                true, "PROCESS_TYPE_PANORAMIC_AOD", false, 3_500).screenMs);
+        assertNull(AodTransitionWindow.prepare(
+                false, "PROCESS_TYPE_PANORAMIC_AOD", false, 500));
     }
 
     @Test public void failedOrStaleHookLayoutUsesTheCurrentOffset() {

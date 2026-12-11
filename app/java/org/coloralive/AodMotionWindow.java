@@ -2,8 +2,8 @@ package org.coloralive;
 
 /** Integrated quadratic velocity decay, independent of frame rate. */
 final class AodMotionWindow {
-    static final int DURATION_MS=1000;
-    static final int FIRST_FRAME_TIMEOUT_MS = 2500;
+    static final int DURATION_MS=3000;
+    static final int FIRST_FRAME_TIMEOUT_MS = 4500;
     private static final long DURATION_NANOS = DURATION_MS * 1_000_000L;
     private long start = -1;
     private boolean waiting, anchored;

@@ -44,7 +44,7 @@ internal object ProjectUpdates {
         return Version(major, minor, patch, preview)
     }
 
-    fun download(release: Release, destination: File) {
+    fun download(release: Release, destination: File, onProgress: (Long, Long) -> Unit) {
         val source = release.apkUrl ?: throw IOException("该版本没有可下载的 APK")
         destination.parentFile?.mkdirs()
         val partial = File(destination.parentFile, "${destination.name}.part")
@@ -58,9 +58,27 @@ internal object ProjectUpdates {
             connection.setRequestProperty("User-Agent", "ColorAlive")
             val status = connection.responseCode
             if (status !in 200..299) throw IOException("下载 APK 失败：HTTP $status")
-            connection.inputStream.use { input ->
-                partial.outputStream().use { output -> input.copyTo(output) }
+            val totalBytes = connection.getHeaderFieldLong("Content-Length", -1L)
+            var downloadedBytes = 0L
+            var lastProgressAt = 0L
+            onProgress(downloadedBytes, totalBytes)
+            connection.inputStream.buffered().use { input ->
+                partial.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        downloadedBytes += count
+                        val now = System.nanoTime()
+                        if (now - lastProgressAt >= 100_000_000L) {
+                            onProgress(downloadedBytes, totalBytes)
+                            lastProgressAt = now
+                        }
+                    }
+                }
             }
+            onProgress(downloadedBytes, totalBytes)
             if (!partial.isFile || partial.length() == 0L) {
                 throw IOException("下载的 APK 为空")
             }

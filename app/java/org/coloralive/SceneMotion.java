@@ -32,6 +32,7 @@ final class SceneMotion {
     private final boolean textureTracks;
     private final float expandedScale;
     private final float aodBlurRadius;
+    private int durationPercent=AnimationDuration.DEFAULT_PERCENT;
     private final Random random=new Random();
     private AnimatorSet animation;
     private ValueAnimator sailHomeHandoff;
@@ -103,14 +104,11 @@ final class SceneMotion {
         if(to==0)return from==1?1:3;
         return from==1?4:5;
     }
-    static float nearestRotation(float current,float target) {
-        float distance=Math.floorMod((int)(target-current),360);
-        return target+(distance>=180?360-distance:-distance);
-    }
     private ObjectAnimator track(int slot,float target,long duration,Interpolator curve) {
         ObjectAnimator animator=ObjectAnimator.ofFloat(this,PROPERTIES[slot],values[slot],target);
         animator.setDuration(duration);animator.setInterpolator(curve);return animator;
     }
+    void setDurationPercent(int percent){durationPercent=percent;}
     private void lens(ArrayList<Animator> tracks,int tr,int next) {
         float[] target=lensState(next);
         long[] ms={1000,1000,1000,1000,1000,1000,1000,1000,1000,1000};
@@ -123,8 +121,8 @@ final class SceneMotion {
             curves[1]=curves[5]=curves[6]=tr==0?EXPAND:path(0,0,0,1);
             ms[2]=tr==0?800:900;curves[2]=DISTORT;
             ms[8]=tr==0?950:1000;curves[8]=EASE;
-            ms[9]=24;curves[9]=ROTATE;ms[7]=0;
-            angleStart=nearestRotation(angleStart,target[9]);
+            // Keep rotating in the AOD direction while the wallpaper expands, then snap upright.
+            ms[9]=0;curves[9]=ROTATE;ms[7]=0;
         } else if(tr==1||tr==3) {
             for(int i=0;i<8;i++)ms[i]=650;
             curves[0]=path(.17f,0,.83f,1);curves[3]=EASE;
@@ -143,6 +141,16 @@ final class SceneMotion {
         // Match the official builder's order, including its idle angle animator for AOD.
         for(int i:new int[]{0,1,2,8,3,4,5,6,7,9}) {
             if(Float.isNaN(target[i])) {tracks.add(ValueAnimator.ofFloat(0,1));continue;}
+            if(i==9&&(tr==0||tr==2)) {
+                ValueAnimator rotation=new ValueAnimator();
+                rotation.setFloatValues(0,1);
+                rotation.setDuration(ms[1]);
+                rotation.setInterpolator(LINEAR);
+                rotation.addUpdateListener(a->values[LENS+9]=LensRotationHandoff.angleAt(
+                        angleStart,SAIL_DEGREES_PER_SECOND,a.getCurrentPlayTime(),rotation.getDuration(),target[9]));
+                tracks.add(rotation);
+                continue;
+            }
             ObjectAnimator animator;
             if(i==9){animator=ObjectAnimator.ofFloat(this,PROPERTIES[LENS+9],angleStart,target[9]);animator.setDuration(ms[i]);animator.setInterpolator(curves[i]);}
             else animator=track(LENS+i,target[i],ms[i],curves[i]);
@@ -242,10 +250,12 @@ final class SceneMotion {
                 return 1f-remaining*remaining;
             }));
         }
+        AnimationDuration.scaleTracks(tracks,durationPercent);
         animation=new AnimatorSet();animation.playTogether(tracks);
         mode=next;return animation;
     }
-    void change(int next){
+    void change(int next){change(next,0);}
+    void change(int next,long animationElapsed){
         if(mode==next)return;
         if(aod==0 && mode==1 && next==2 && values[0]>0 && transitionActive()){
             // Keep the running wake geometry, including its exact velocity.
@@ -255,10 +265,10 @@ final class SceneMotion {
             sailHomeHandoff.setDuration(blendDuration(4));
             sailHomeHandoff.setInterpolator(EASE);
             sailHomeHandoff.addUpdateListener(a->sailHomeWeight=(float)a.getAnimatedValue());
-            sailHomeHandoff.start();
+            AnimationTimeline.start(sailHomeHandoff,animationElapsed);
             return;
         }
-        prepare(next).start();
+        AnimationTimeline.start(prepare(next),animationElapsed);
     }
     /** Switch composition owner without creating a second texture timeline. */
     void preserveMode(int next){mode=next;}

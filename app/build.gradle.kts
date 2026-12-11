@@ -17,11 +17,14 @@ android {
         applicationId = "org.coloralive"
         minSdk = 31
         targetSdk = 35
-        versionCode = 67
-        versionName = "1.1.4"
+        versionCode = 72
+        versionName = "1.1.5"
         ndk { abiFilters += "arm64-v8a" }
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

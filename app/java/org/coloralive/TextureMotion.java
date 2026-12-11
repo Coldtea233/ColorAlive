@@ -18,21 +18,28 @@ final class TextureMotion {
     private static SceneMotion track(int w,int h,boolean awake,int style){
         return style>=1&&style<=3?new SceneMotion(w,h,awake?1:0,-1,style,6):null;
     }
+    void setDurationPercent(int percent){
+        if(lock!=null)lock.setDurationPercent(percent);
+        if(home!=null&&home!=lock)home.setDurationPercent(percent);
+    }
     void change(int mode,boolean animate,boolean settleHiddenTexture){
+        change(mode,animate,settleHiddenTexture,0);
+    }
+    void change(int mode,boolean animate,boolean settleHiddenTexture,long animationElapsed){
         if(mode==this.mode){if(!animate)finish();return;}
         if(shared&&this.mode==1&&mode==2){if(lock!=null)lock.preserveMode(2);this.mode=mode;return;}
-        if(mode==0){change(lock,0,animate);if(home!=lock)change(home,0,animate);}
+        if(mode==0){change(lock,0,animate,animationElapsed);if(home!=lock)change(home,0,animate,animationElapsed);}
         else{
-            change(mode==1?lock:home,1,animate&&!settleHiddenTexture);
+            change(mode==1?lock:home,1,animate&&!settleHiddenTexture,animationElapsed);
             if(shared&&mode==2&&lock!=null)lock.preserveMode(2);
         }
         this.mode=mode;
     }
     void pause(boolean paused){if(lock!=null)lock.pause(paused);if(home!=null&&home!=lock)home.pause(paused);}
     void finish(){if(lock!=null)lock.finish();if(home!=null&&home!=lock)home.finish();}
-    private static void change(SceneMotion track,int mode,boolean animate){
+    private static void change(SceneMotion track,int mode,boolean animate,long animationElapsed){
         if(track==null)return;
-        track.change(mode);
+        track.change(mode,animate?animationElapsed:0);
         if(!animate)track.finish();
     }
     boolean active(){return lock!=null&&lock.transitionActive()||home!=null&&home!=lock&&home.transitionActive();}

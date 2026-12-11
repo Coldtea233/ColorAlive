@@ -60,6 +60,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Slider as MaterialSlider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBarDefaults
@@ -107,6 +109,7 @@ import com.itos.coui.menu.Menu
 import com.itos.coui.menu.ProvideCouiMenuBackdrop
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.sheet.BottomSheet
+import com.itos.coui.slider.Slider as CouiSlider
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.theme.CouiTheme
 import com.itos.coui.topappbar.CouiTopAppBarDefaults
@@ -120,6 +123,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class HomeActivity : ComponentActivity() {
     private val store by lazy { WallpaperStore.get(this) }
@@ -406,13 +410,16 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun downloadUpdate(release: ProjectUpdates.Release) {
+    private suspend fun downloadUpdate(
+        release: ProjectUpdates.Release,
+        onProgress: (Long, Long) -> Unit,
+    ) {
         val remoteName = release.apkName?.takeIf { it.endsWith(".apk", ignoreCase = true) }
         val safeName = (remoteName ?: "ColorAlive-update.apk")
             .replace(Regex("""[^\w.\-]+"""), "_")
         val destination = File(cacheDir, "updates/$safeName")
         withContext(Dispatchers.IO) {
-            ProjectUpdates.download(release, destination)
+            ProjectUpdates.download(release, destination, onProgress)
         }
         pendingUpdateApk = destination
         installPendingUpdate()
@@ -640,6 +647,7 @@ class HomeActivity : ComponentActivity() {
         var themeMode by remember { mutableStateOf(ThemeMode.read(appearance)) }
         var monet by remember { mutableStateOf(appearance.getBoolean(MONET_KEY, false)) }
         var uiStyle by remember { mutableStateOf(UiStyle.read(appearance)) }
+        var animationDurationPercent by remember { mutableIntStateOf(AnimationDuration.read(appearance)) }
         var hideActivation by remember { mutableStateOf(appearance.getBoolean(HIDE_ACTIVATION_KEY, false)) }
         var hideLauncherIcon by remember { mutableStateOf(appearance.getBoolean(HIDE_LAUNCHER_ICON_KEY, false)) }
         var launcherButtonEnabled by remember {
@@ -668,6 +676,8 @@ class HomeActivity : ComponentActivity() {
         var updateNotice by remember { mutableStateOf<UpdateNotice?>(null) }
         var updateVisible by remember { mutableStateOf(false) }
         var downloadingUpdate by remember { mutableStateOf(false) }
+        var updateDownloadedBytes by remember { mutableLongStateOf(0L) }
+        var updateTotalBytes by remember { mutableLongStateOf(-1L) }
         val backdrop = if (materialUi) null else rememberCouiWindowBackdrop()
         val material = if (backdrop != null && CouiDialogDefaults.isMaterialSupported()) {
             CouiDialogDefaults.material(CouiTheme.isDark)
@@ -1040,7 +1050,7 @@ class HomeActivity : ComponentActivity() {
                             },
                         ) }
                     } else SettingsPage(
-                        padding, layout, themeMode, uiStyle, monet,
+                        padding, layout, themeMode, uiStyle, monet, animationDurationPercent,
                         hideActivation = canHideActivation && hideActivation,
                         canHideActivation = canHideActivation,
                         hideLauncherIcon = hideLauncherIcon,
@@ -1061,6 +1071,12 @@ class HomeActivity : ComponentActivity() {
                         onMonetChange = {
                             monet = it
                             appearance.edit().putBoolean(MONET_KEY, it).apply()
+                        },
+                        onAnimationDurationChange = {
+                            if (it != animationDurationPercent) {
+                                animationDurationPercent = it
+                                appearance.edit().putInt(AnimationDuration.PREFERENCE_KEY, it).apply()
+                            }
                         },
                         onHideActivationChange = {
                             if (canHideActivation) {
@@ -1196,7 +1212,7 @@ class HomeActivity : ComponentActivity() {
         val downloadableRelease = notice?.release?.takeIf { it.apkUrl != null }
         Dialog(
             visible = updateVisible && tab == 2,
-            onDismissRequest = { updateVisible = false },
+            onDismissRequest = { if (!downloadingUpdate) updateVisible = false },
             title = notice?.title ?: "检查更新",
             message = if (downloadingUpdate) "正在下载并准备安装，请稍候…" else notice?.message,
             backdrop = backdrop,
@@ -1204,17 +1220,24 @@ class HomeActivity : ComponentActivity() {
             confirmAction = CouiDialogAction(
                 when {
                     downloadingUpdate -> "下载中"
-                    downloadableRelease != null -> "下载并安装"
-                    releaseUrl != null -> "查看发布"
+                    downloadableRelease != null -> "立即更新"
+                    releaseUrl != null -> "手动更新"
                     else -> "确定"
                 },
                 {
                     val release = downloadableRelease
                     if (release != null) {
                         downloadingUpdate = true
+                        updateDownloadedBytes = 0L
+                        updateTotalBytes = -1L
                         scope.launch {
                             try {
-                                downloadUpdate(release)
+                                downloadUpdate(release) { downloaded, total ->
+                                    runOnUiThread {
+                                        updateDownloadedBytes = downloaded
+                                        updateTotalBytes = total
+                                    }
+                                }
                                 updateVisible = false
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
@@ -1231,8 +1254,50 @@ class HomeActivity : ComponentActivity() {
                 },
                 enabled = !downloadingUpdate,
             ),
-            dismissAction = if (releaseUrl == null || downloadingUpdate) null
-            else CouiDialogAction("关闭", { updateVisible = false }),
+            dismissAction = when {
+                downloadingUpdate -> null
+                downloadableRelease != null -> CouiDialogAction(
+                    "手动更新",
+                    {
+                        updateVisible = false
+                        if (releaseUrl != null) openLink(releaseUrl)
+                    },
+                )
+                releaseUrl != null -> CouiDialogAction("关闭", { updateVisible = false })
+                else -> null
+            },
+            content = {
+                if (downloadableRelease != null) {
+                    if (downloadingUpdate) {
+                        val total = updateTotalBytes
+                        val downloaded = updateDownloadedBytes
+                        if (total > 0L) {
+                            val progress = (downloaded.toFloat() / total).coerceIn(0f, 1f)
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            androidx.compose.material3.Text(
+                                "${(progress * 100).toInt()}% · ${downloaded / 1_048_576} / ${total / 1_048_576} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            androidx.compose.material3.Text(
+                                "${downloaded / 1_048_576} MB 已下载",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    androidx.compose.material3.Text(
+                        "应用内下载 GitHub 更新可能需要使用代理；若下载失败，可选择“手动更新”前往发布页。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
         )
     }
 
@@ -1327,6 +1392,7 @@ class HomeActivity : ComponentActivity() {
         themeMode: ThemeMode,
         uiStyle: UiStyle,
         monet: Boolean,
+        animationDurationPercent: Int,
         hideActivation: Boolean,
         canHideActivation: Boolean,
         hideLauncherIcon: Boolean,
@@ -1335,6 +1401,7 @@ class HomeActivity : ComponentActivity() {
         onChooseTheme: (ThemeMode) -> Unit,
         onChooseUiStyle: (UiStyle) -> Unit,
         onMonetChange: (Boolean) -> Unit,
+        onAnimationDurationChange: (Int) -> Unit,
         onHideActivationChange: (Boolean) -> Unit,
         onHideLauncherIconChange: (Boolean) -> Unit,
         onLauncherButtonChange: (Boolean) -> Unit,
@@ -1373,10 +1440,17 @@ class HomeActivity : ComponentActivity() {
                 )
                 Divider()
                 Item(
-                    contentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = 2.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp),
+                    contentPadding = PaddingValues(
+                        start = CouiPageDefaults.rowPadding,
+                        end = CouiPageDefaults.rowPadding,
+                        top = 6.dp,
+                        bottom = 8.dp,
+                    ),
+                    last = true,
                     summary = {
                         Text(
-                            text = "请务必在 LSPosed 中关闭“强制显示桌面图标”功能",
+                            text = "请先在 LSPosed 中关闭「强制显示桌面图标」",
                             kind = CouiTextKind.ItemSummary,
                             color = if (materialUi) MaterialTheme.colorScheme.onSurfaceVariant
                                 else CouiPageDefaults.themeColors().summary,
@@ -1405,13 +1479,56 @@ class HomeActivity : ComponentActivity() {
                     trailing = { Switch(checked = monet, onCheckedChange = onMonetChange) },
                 )
             }
-            Group(title = "息屏") {
+            Group(title = "壁纸动画", footer = "100% 为原始时长") {
+                val label = "过渡时长"
+                val range = AnimationDuration.MIN_PERCENT.toFloat()..AnimationDuration.MAX_PERCENT.toFloat()
+                val steps = (AnimationDuration.MAX_PERCENT - AnimationDuration.MIN_PERCENT) / 10 - 1
+                val sliderState = remember(animationDurationPercent) {
+                    SliderState(value = animationDurationPercent.toFloat(), steps = steps, trackRange = range)
+                }
+                val onChange: (Float) -> Unit = { sliderState.value = it }
+                val onFinish: () -> Unit = { onAnimationDurationChange(sliderState.value.roundToInt()) }
+                Item(
+                    contentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = 6.dp),
+                    first = true,
+                    last = true,
+                    title = {
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(text = label, kind = CouiTextKind.ItemTitle)
+                                Text(text = "${sliderState.value.roundToInt()}%", kind = CouiTextKind.ItemValue)
+                            }
+                            val slider = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .semantics { contentDescription = label }
+                            if (materialUi) MaterialSlider(
+                                state = sliderState,
+                                onValueChange = onChange,
+                                modifier = slider,
+                                onValueChangeFinished = onFinish,
+                            ) else CouiSlider(
+                                modifier = slider,
+                                value = sliderState.value,
+                                onValueChange = onChange,
+                                valueRange = range,
+                                steps = steps,
+                                showTickMarks = false,
+                                onValueChangeFinished = onFinish,
+                            )
+                        }
+                    },
+                )
+            }
+            Group(title = "息屏位置", footer = "使用AOD息屏模式以获取最佳效果") {
                 val styles = modes("aod").filter { AodPosition.adjustable(it.first) }
                 styles.forEachIndexed { index, (style, title) ->
                     if (index > 0) Divider()
                     val x = active?.positionX(style) ?: 0f
                     val y = active?.positionY(style) ?: 0f
-                    EditorRow("${title}位置", first = index == 0, last = index == styles.lastIndex, compact = true,
+                    EditorRow(title, first = index == 0, last = index == styles.lastIndex, compact = true,
                         onClick = { onEditAodPosition(style) }, trailing = {
                             ValueChevron(if (x == 0f && y == 0f) "默认" else "${Math.round(x * 100)}%, ${Math.round(y * 100)}%")
                         })

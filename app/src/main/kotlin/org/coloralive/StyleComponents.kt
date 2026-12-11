@@ -238,17 +238,25 @@ internal fun Dialog(
     visible: Boolean, onDismissRequest: () -> Unit, title: String?, message: String? = null,
     confirmAction: CouiDialogAction, dismissAction: CouiDialogAction? = null,
     neutralAction: CouiDialogAction? = null, backdrop: CouiBackdrop? = null, material: CouiDialogMaterial? = null,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     if (!materialUi) {
         CouiDialog(visible = visible, onDismissRequest = onDismissRequest, title = title, message = message,
             confirmAction = confirmAction, dismissAction = dismissAction, neutralAction = neutralAction,
-            backdrop = backdrop, material = material)
+            backdrop = backdrop, material = material, content = { content?.invoke(this) })
     } else if (visible) {
         val confirm = neutralAction ?: confirmAction
         val dismiss = if (neutralAction != null) confirmAction else dismissAction
         AlertDialog(
             onDismissRequest = onDismissRequest, title = title?.let { { androidx.compose.material3.Text(it) } },
-            text = message?.let { { androidx.compose.material3.Text(it) } },
+            text = if (message == null && content == null) null else {
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        message?.let { androidx.compose.material3.Text(it) }
+                        content?.invoke(this)
+                    }
+                }
+            },
             confirmButton = { TextButton(confirm.onClick, enabled = confirm.enabled) {
                 androidx.compose.material3.Text(confirm.text, color = if (neutralAction != null) MaterialTheme.colorScheme.error else Color.Unspecified)
             } },
