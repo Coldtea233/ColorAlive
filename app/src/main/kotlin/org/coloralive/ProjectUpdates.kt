@@ -1,9 +1,13 @@
 package org.coloralive
 
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
 internal object ProjectUpdates {
@@ -15,15 +19,20 @@ internal object ProjectUpdates {
         """^v?(\d+)\.(\d+)\.(\d+)(?:[- .]?(preview|beta|debug)(?:[.-]?(\d+))?)?$""",
         RegexOption.IGNORE_CASE,
     )
+    private val sha256Pattern = Regex("sha256:([0-9a-f]{64})", RegexOption.IGNORE_CASE)
 
     data class Release(
         val tag: String,
         val version: Version,
         val apkName: String? = null,
         val apkUrl: String? = null,
+        val apkSize: Long = -1L,
+        val apkSha256: String? = null,
     ) {
         val url: String get() = "$releases/tag/$tag"
     }
+
+    class InvalidDownload : IOException("下载的安装包不完整或校验失败")
 
     data class Version(val major: Int, val minor: Int, val patch: Int, val preview: Int?) : Comparable<Version> {
         override fun compareTo(other: Version): Int = compareValuesBy(
@@ -47,18 +56,20 @@ internal object ProjectUpdates {
     fun download(release: Release, destination: File, onProgress: (Long, Long) -> Unit) {
         val source = release.apkUrl ?: throw IOException("该版本没有可下载的 APK")
         destination.parentFile?.mkdirs()
-        val partial = File(destination.parentFile, "${destination.name}.part")
-        if (partial.exists()) partial.delete()
         val connection = URL(source).openConnection() as HttpsURLConnection
+        val partial = File.createTempFile("update-", ".part", destination.parentFile)
         try {
             connection.connectTimeout = 15000
             connection.readTimeout = 30000
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("Accept", "application/vnd.android.package-archive")
+            connection.setRequestProperty("Accept-Encoding", "identity")
             connection.setRequestProperty("User-Agent", "ColorAlive")
             val status = connection.responseCode
-            if (status !in 200..299) throw IOException("下载 APK 失败：HTTP $status")
-            val totalBytes = connection.getHeaderFieldLong("Content-Length", -1L)
+            if (status != HttpsURLConnection.HTTP_OK) throw IOException("下载 APK 失败：HTTP $status")
+            val responseSize = connection.getHeaderFieldLong("Content-Length", -1L)
+            val totalBytes = if (release.apkSize > 0L) release.apkSize else responseSize
+            val digest = MessageDigest.getInstance("SHA-256")
             var downloadedBytes = 0L
             var lastProgressAt = 0L
             onProgress(downloadedBytes, totalBytes)
@@ -69,7 +80,9 @@ internal object ProjectUpdates {
                         val count = input.read(buffer)
                         if (count < 0) break
                         output.write(buffer, 0, count)
+                        digest.update(buffer, 0, count)
                         downloadedBytes += count
+                        if (totalBytes > 0L && downloadedBytes > totalBytes) throw InvalidDownload()
                         val now = System.nanoTime()
                         if (now - lastProgressAt >= 100_000_000L) {
                             onProgress(downloadedBytes, totalBytes)
@@ -78,19 +91,19 @@ internal object ProjectUpdates {
                     }
                 }
             }
+            verifyDownload(partial.length(), totalBytes, digest.digest(), release.apkSha256)
+            Files.move(partial.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             onProgress(downloadedBytes, totalBytes)
-            if (!partial.isFile || partial.length() == 0L) {
-                throw IOException("下载的 APK 为空")
-            }
-            if (destination.exists()) destination.delete()
-            if (!partial.renameTo(destination)) {
-                partial.copyTo(destination, overwrite = true)
-                partial.delete()
-            }
         } finally {
             connection.disconnect()
             if (partial.exists()) partial.delete()
         }
+    }
+
+    internal fun verifyDownload(size: Long, expectedSize: Long, digest: ByteArray, expectedSha256: String?) {
+        if (size <= 0L || (expectedSize >= 0L && size != expectedSize) ||
+            (expectedSha256 != null && !digest.toHexString().equals(expectedSha256, ignoreCase = true))
+        ) throw InvalidDownload()
     }
 
     fun latest(): Release? {
@@ -114,8 +127,11 @@ internal object ProjectUpdates {
                         Release(
                             tag = tag,
                             version = parsed,
-                            apkName = apk?.first,
-                            apkUrl = apk?.second,
+                            apkName = apk?.optString("name"),
+                            apkUrl = apk?.optString("browser_download_url"),
+                            apkSize = apk?.optLong("size", -1L) ?: -1L,
+                            apkSha256 = apk?.optString("digest")
+                                ?.let { sha256Pattern.matchEntire(it)?.groupValues?.get(1) },
                         )
                     }
                 }
@@ -125,28 +141,25 @@ internal object ProjectUpdates {
         }
     }
 
-    private fun selectApk(assets: JSONArray): Pair<String, String>? {
+    private fun selectApk(assets: JSONArray): JSONObject? {
         val candidates = (0 until assets.length())
             .mapNotNull { assets.optJSONObject(it) }
-            .mapNotNull { asset ->
+            .filter { asset ->
                 val name = asset.optString("name")
                 val url = asset.optString("browser_download_url")
-                if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://")) {
-                    name to url
-                } else {
-                    null
-                }
+                name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://") &&
+                    asset.optString("state", "uploaded") == "uploaded"
             }
         return candidates
             .sortedWith(
-                compareByDescending<Pair<String, String>> { (name, _) ->
-                    val lower = name.lowercase()
+                compareByDescending<JSONObject> { asset ->
+                    val lower = asset.optString("name").lowercase()
                     when {
                         "arm64" in lower || "aarch64" in lower -> 3
                         "universal" in lower -> 2
                         else -> 1
                     }
-                }.thenByDescending { (name, _) -> "debug" in name.lowercase() },
+                }.thenByDescending { "debug" in it.optString("name").lowercase() },
             )
             .firstOrNull()
     }

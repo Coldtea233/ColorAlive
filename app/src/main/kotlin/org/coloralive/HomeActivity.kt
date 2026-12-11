@@ -1237,7 +1237,7 @@ class HomeActivity : ComponentActivity() {
             confirmAction = CouiDialogAction(
                 when {
                     downloadingUpdate -> "下载中"
-                    downloadableRelease != null -> "立即更新"
+                    downloadableRelease != null -> if (notice.title == "下载失败") "重新下载" else "立即更新"
                     releaseUrl != null -> "手动更新"
                     else -> "确定"
                 },
@@ -1259,7 +1259,17 @@ class HomeActivity : ComponentActivity() {
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
-                                showError(error)
+                                android.util.Log.w("OpenAlive", "Update download failed", error)
+                                updateNotice = UpdateNotice(
+                                    title = "下载失败",
+                                    message = if (error is ProjectUpdates.InvalidDownload) {
+                                        "安装包校验失败，请重新下载，或到 GitHub 手动更新。"
+                                    } else {
+                                        "未能下载安装包，请检查网络或代理后重试，也可到 GitHub 手动更新。"
+                                    },
+                                    url = release.url,
+                                    release = release,
+                                )
                             } finally {
                                 downloadingUpdate = false
                             }
