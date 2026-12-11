@@ -1,6 +1,7 @@
 package org.coloralive;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.*;
 import android.opengl.*;
 import android.os.*;
@@ -12,8 +13,10 @@ import java.nio.ByteBuffer;
 
 /** All EGL, native handles and textures belong to this single worker. */
 final class RenderLoop {
+    private static final long AWAKE_SETTLE_MS=1500;
     private final Context context;
     private final WallpaperStore store;
+    private final SharedPreferences appearance;
     private volatile SceneOptions previewOptions;
     private long revision=-1;
     private final HandlerThread thread=new HandlerThread("AliveGL");
@@ -45,6 +48,7 @@ final class RenderLoop {
     private boolean stateReported;
     private long clockToken,seenClockToken;
     private long modeChangedAt=SystemClock.uptimeMillis();
+    private long awakeSettleMs=AWAKE_SETTLE_MS;
     private final Runnable clockFallback=()->reportClock(false);
     private final AodMotionWindow aodMotion=new AodMotionWindow();
     private final boolean preview;
@@ -58,6 +62,7 @@ final class RenderLoop {
     RenderLoop(Context context){this(context,false);}
     RenderLoop(Context context,boolean preview){
         this.context=context.getApplicationContext();this.preview=preview;store=WallpaperStore.get(context);
+        appearance=this.context.getSharedPreferences("appearance",Context.MODE_PRIVATE);
         thread.start();handler=new Handler(thread.getLooper());
     }
     void preview(SceneOptions options){previewOptions=options;reload();}
@@ -108,7 +113,12 @@ final class RenderLoop {
     void mode(int next,boolean animate,long eventTime){handler.post(()->{
         if(mode!=next){
             long nowUptime=SystemClock.uptimeMillis();
-            if(next==0&&mode!=0&&!renderingVisible()&&nowUptime-modeChangedAt>1500L)finishAwakePose();
+            if(next==0&&mode!=0&&!renderingVisible()&&nowUptime-modeChangedAt>awakeSettleMs)finishAwakePose();
+            int durationPercent=AnimationDuration.read(appearance);
+            awakeSettleMs=AnimationDuration.scale(AWAKE_SETTLE_MS,durationPercent);
+            if(motion!=null)motion.setDurationPercent(durationPercent);
+            if(textureMotion!=null)textureMotion.setDurationPercent(durationPercent);
+            if(frameMotion!=null)frameMotion.setDurationPercent(durationPercent);
             modeChangedAt=nowUptime;
             stateReported=false;frameSample.clear();
             if(next==0){
@@ -148,7 +158,7 @@ final class RenderLoop {
         if(textureMotion!=null)textureMotion.pause(!active&&mode==0);
         if(motion!=null)motion.pause(!active);if(frameMotion!=null)frameMotion.pause(!active);stopFrames();
         if(active){
-            if(mode==2&&SystemClock.uptimeMillis()-modeChangedAt>1500L)finishAwakePose();
+            if(mode==2&&SystemClock.uptimeMillis()-modeChangedAt>awakeSettleMs)finishAwakePose();
             pacer.reset();schedule();
         }else{frameSample.clear();if(clockToken!=0&&(mode!=1||backdropCovered))reportClock(false);}
     }

@@ -32,6 +32,7 @@ final class SceneMotion {
     private final boolean textureTracks;
     private final float expandedScale;
     private final float aodBlurRadius;
+    private int durationPercent=AnimationDuration.DEFAULT_PERCENT;
     private final Random random=new Random();
     private AnimatorSet animation;
     private ObjectAnimator positionX,positionY;
@@ -106,6 +107,7 @@ final class SceneMotion {
         ObjectAnimator animator=ObjectAnimator.ofFloat(this,PROPERTIES[slot],values[slot],target);
         animator.setDuration(duration);animator.setInterpolator(curve);return animator;
     }
+    void setDurationPercent(int percent){durationPercent=percent;}
     private void lens(ArrayList<Animator> tracks,int tr,int next) {
         float[] target=lensState(next);
         long[] ms={1000,1000,1000,1000,1000,1000,1000,1000,1000,1000};
@@ -225,6 +227,7 @@ final class SceneMotion {
                 return 1f-remaining*remaining;
             }));
         }
+        AnimationDuration.scaleTracks(tracks,durationPercent);
         animation=new AnimatorSet();animation.playTogether(tracks);
         if(previous==0&&!interrupted)animation.setStartDelay(150);
         mode=next;return animation;
