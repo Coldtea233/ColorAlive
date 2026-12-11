@@ -6,6 +6,9 @@ mod frame_rear { include!("frame_rear.rs"); }
 // SceneMotion owns interpolation and matrices. No second timeline runs on the native side.
 const FRAME_FLOATS:usize=60;
 const SAIL_CROP:usize=58;
+// The steady AOD pose in SceneMotion uses radius .22 and distortion 9.
+const SAIL_AOD_RADIUS: f32 = 0.22;
+const SAIL_AOD_DISTORTION: f32 = 9.;
 struct Frame([f32;FRAME_FLOATS]);
 impl Frame {
     fn ratio(&self)->[f32;3]{self.0[0..3].try_into().unwrap()}
@@ -51,7 +54,10 @@ struct Scene {
     home_program:Program, home_effect_program:Program, blend:Program, down:Program, gaussian:Program, up:Program,
     targets:Vec<Target>, images:[Image;7], color:[f32;3], frame:Option<[f32;36]>, effects:Option<[f32;20]>, frame_crop:[f32;4],
     w:i32, h:i32, aod:i32, lock:i32, home:i32,
+    home_blur_scale: f32,
     sail_crop:Option<[f32;6]>,
+    sail_square: bool,
+    paired_frame: bool,
     sail_cache: SailCache,
     mode:i32,
 }
@@ -98,18 +104,20 @@ impl Scene {
             lens_source:if aod==0{Some(Program::new(COPY_V,LENS_SOURCE_F)?)}else{None},
             aod_program,home_program:program(home_path)?,home_effect_program:program(home_effect_path)?,blend:program(blend_path)?,
             down:program("blur/down_sample")?,gaussian:program("blur/gaussian")?,up:program("blur/up_sample")?,
-            targets,images:[Image::default();7],color:[0.15,0.27,0.32],frame:None,effects:None,frame_crop:[0.5,0.5,1.,0.],w,h,aod,lock,home,sail_crop:None,sail_cache:SailCache::default(),mode:0,
+            targets,images:[Image::default();7],color:[0.15,0.27,0.32],frame:None,effects:None,frame_crop:[0.5,0.5,1.,0.],w,h,aod,lock,home,home_blur_scale:1.,sail_crop:None,sail_square:false,paired_frame:false,sail_cache:SailCache::default(),mode:0,
         })
     }
     fn copy(&mut self,input:u32,target:usize,aspect:f32,flip:bool) {
         self.copy_crop(input,target,aspect,flip,[0.5,0.5,1.]);
     }
     fn copy_crop(&mut self,input:u32,target:usize,aspect:f32,flip:bool,[x,y,scale]:[f32;3]) {
+        let crop = cover_crop(aspect, self.w as f32 / self.h as f32);
+        self.copy_region(input, target, flip, [x, y], [crop[0] * scale, crop[1] * scale]);
+    }
+    fn copy_region(&mut self,input:u32,target:usize,flip:bool,center:[f32;2],crop:[f32;2]) {
         if target == 0 { self.sail_cache.raw_ready = false; }
         self.targets[target].bind();self.copy.bind();self.copy.texture("photo",0,input);
-        let screen=self.w as f32/self.h as f32;
-        let crop=if aspect>screen{[screen/aspect,1.]}else{[1.,aspect/screen]};
-        self.copy.v2("center",x,y);self.copy.v2("crop",crop[0]*scale,crop[1]*scale);
+        self.copy.v2("center",center[0],center[1]);self.copy.v2("crop",crop[0],crop[1]);
         self.copy.f("flip",if flip{1.}else{0.});self.quad.draw();
     }
     fn blurred(&mut self,input:u32,radius:f32,limit:f32)->u32 {
@@ -194,7 +202,7 @@ impl Scene {
             let frame_texture=if self.aod==1&&image.id!=0 {self.blurred(image.id,f[33],12.)}else{image.id};
             self.targets[2].bind();let p=&mut self.aod_program;p.bind();
             p.texture("u_photo",0,source);
-            // Paired photos expand into the current screen's texture selection.
+            // Custom frames expand into the current screen's texture selection.
             let endpoint=if self.aod==1&&self.images[5].id!=0&&frame.ratio()[1]>0.{1}else{3};
             p.texture("u_launcher_effect",1,self.targets[endpoint].texture);
             p.i("u_pair",if self.aod==1&&image.id!=0{1}else{0});
@@ -251,26 +259,47 @@ impl Scene {
     }
     fn same_screen_source(&self) -> bool {
         self.images[4].id == 0 && match self.home {
-            10 => self.lock == 6,
+            10 => self.lock == 6 && self.home_blur_scale == 1.,
             _ => self.lock == self.home - 6,
         }
+    }
+    fn shared_gaussian_handoff(&self) -> bool {
+        self.images[4].id == 0 && self.lock == 6 && self.home == 10 && self.home_blur_scale != 1.
     }
     fn crop_weight(&self, frame: &Frame) -> f32 {
         if self.images[6].id == 0 { 0. } else { frame.0[SAIL_CROP].clamp(0.,1.) }
     }
-    fn crop_sail_source(&mut self, target: usize, weight: f32) {
+    fn crop_sail_source(&mut self, target: usize, weight: f32, frame: &Frame) {
         let sample=self.images[6];
+        let aspect = sample.width as f32 / sample.height as f32;
+        if self.sail_square {
+            if let Some(selection) = self.sail_crop {
+                let lens = frame.lens();
+                let matrix = frame.matrix(25);
+                // The inverse photo transform includes the rotation pivot; map
+                // the chosen center to the center actually seen by the lens.
+                let center = [
+                    matrix[0] * (2. * lens[5]) + matrix[4] * (2. * lens[6]) + matrix[12],
+                    matrix[1] * (2. * lens[5]) + matrix[5] * (2. * lens[6]) + matrix[13],
+                ];
+                let (center, span) = square_sail_region(
+                    aspect, self.w as f32 / self.h as f32, center, selection, weight,
+                );
+                self.copy_region(sample.id, target, true, center, span);
+                return;
+            }
+        }
         let crop=self.sail_crop.map_or([0.5,0.5,1.],|[x,y,zoom,lx,ly,lzoom]|{
             [lx+(x-lx)*weight,ly+(y-ly)*weight,1./lzoom+(1./zoom-1./lzoom)*weight]
         });
-        self.copy_crop(sample.id,target,sample.width as f32/sample.height as f32,true,crop);
+        self.copy_crop(sample.id,target,aspect,true,crop);
     }
     unsafe fn lens_input(&mut self, photo: u32, aspect: f32, frame: &Frame) -> usize {
         let [_, _, home_weight] = frame.ratio();
         let weight = self.crop_weight(frame);
         let same_source = self.same_screen_source();
         if weight >= 1. && home_weight <= 0. {
-            self.crop_sail_source(0, weight);
+            self.crop_sail_source(0, weight, frame);
             return 0;
         }
         let filter = if weight > 0. && same_source && matches!(self.lock, 1..=3 | 6) {
@@ -282,7 +311,7 @@ impl Scene {
         };
         if let Some((use_home, strength)) = filter {
             let input = if weight > 0. {
-                self.crop_sail_source(0, weight);
+                self.crop_sail_source(0, weight, frame);
                 self.targets[0].texture
             } else {
                 self.sail_photo(photo, aspect)
@@ -291,7 +320,7 @@ impl Scene {
             if strength == 0. || (use_home && self.home == 6) || (!use_home && self.lock == 0) {
                 return 0;
             }
-            return self.transition_effect(frame, input, use_home, strength);
+            return self.transition_effect(frame, input, use_home, strength, home_weight);
         }
 
         self.prepare_sail_sources(photo, aspect, frame, home_weight < 1. || same_source,
@@ -302,7 +331,7 @@ impl Scene {
         }
         let target=if weight>0. {
             let crop_target = if reveal_home { 2 } else { 0 };
-            self.crop_sail_source(crop_target, weight);
+            self.crop_sail_source(crop_target, weight, frame);
             crop_target
         }else{1};
         if !reveal_home {
@@ -328,7 +357,7 @@ impl Scene {
     }
     unsafe fn home_pass_from(&mut self,frame:&Frame,strength:f32,input:u32) {
         if self.home==10 {
-            self.gaussian_photo_pass(input,3,strength);
+            self.gaussian_photo_pass(input,3,strength * self.home_blur_scale);
             return;
         }
         let effect=self.effect_values(frame,10);
@@ -400,13 +429,22 @@ impl Scene {
         if self.images[4].id != 0 || self.same_screen_source() {
             return None;
         }
+        if self.shared_gaussian_handoff() {
+            return Some((true, 1.));
+        }
         filter_strength(self.lock, self.home, progress, sail)
     }
-    unsafe fn transition_effect(&mut self, frame: &Frame, input: u32, use_home: bool, strength: f32) -> usize {
+    unsafe fn transition_effect(&mut self, frame: &Frame, input: u32, use_home: bool, strength: f32, home_progress: f32) -> usize {
         if use_home {
             self.sail_cache.home_effect = None;
             if matches!(self.sail_cache.blur, Some((3, _))) { self.sail_cache.blur = None; }
-            self.home_pass_from(frame, strength, input);
+            if self.shared_gaussian_handoff() {
+                // One pass interpolates the radius when both effects use the same photo.
+                let scale = 1. + (self.home_blur_scale - 1.) * home_progress;
+                self.gaussian_photo_pass(input, 3, strength * scale);
+            } else {
+                self.home_pass_from(frame, strength, input);
+            }
             3
         } else {
             self.sail_cache.lock_effect = None;
@@ -436,7 +474,7 @@ impl Scene {
                 self.copy(photo, 0, aspect, true);
                 self.targets[0].texture
             };
-            self.transition_effect(frame, input, use_home, strength);
+            self.transition_effect(frame, input, use_home, strength, ratio[2] / (ratio[1] + ratio[2]));
             ratio = if use_home { [0.,0.,1.] } else { [0.,1.,0.] };
         } else if self.aod == 0 {
             self.prepare_sail_sources(photo, aspect, frame, lock_visible, home_visible);
@@ -444,7 +482,7 @@ impl Scene {
             if lock_visible||home_visible {self.copy(photo,0,aspect,true);}
             if lock_visible{self.lock_pass(frame,1.);}
             if home_visible||(1..=5).contains(&self.aod)&&aod_visible{
-                let home=if (1..=5).contains(&self.aod)&&self.images[5].id!=0{Image::default()}else{self.images[4]};
+                let home=if self.paired_frame{Image::default()}else{self.images[4]};
                 if home.id!=0{self.copy(home.id,0,home.width as f32/home.height as f32,true);}
                 self.home_pass(frame,1.);
             }
@@ -489,7 +527,25 @@ fn filter_strength(lock: i32, home: i32, progress: f32, sail: bool) -> Option<(b
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_strength, ground_level};
+    use super::{filter_strength, ground_level, sail_aod_diameter, square_sail_region};
+
+    #[test]
+    fn square_sail_uses_full_crop_and_rejoins_lock_viewport() {
+        let (image, screen) = (1.6, 0.45);
+        let selection = [0.64, 0.38, 2., 0.77, 0.45, 1.5];
+        for lens in [[0.5, 0.5], [0.63, 0.42]] {
+            let (center, span) = square_sail_region(image, screen, lens, selection, 1.);
+            let diameter = sail_aod_diameter();
+            let close = |actual: f32, expected: f32| assert!((actual - expected).abs() < 1e-6);
+            close(center[0] + (lens[0] - 0.5) * span[0], selection[0]);
+            close(center[1] - (lens[1] - 0.5) * span[1], selection[1]);
+            close(span[0] * diameter * image, 1. / selection[2]);
+            close(span[1] * diameter * screen, 1. / selection[2]);
+            let (center, span) = square_sail_region(image, screen, lens, selection, 0.);
+            assert_eq!(center, [selection[3], selection[4]]);
+            assert_eq!(span, [screen / image / selection[5], 1. / selection[5]]);
+        }
+    }
 
     #[test]
     fn original_to_frosted_glass_uses_one_filter_throughout() {
@@ -511,15 +567,62 @@ fn sample_weight(frame:&Frame)->f32 {
     t*t*(3.-2.*t)
 }
 
+fn cover_crop(image: f32, viewport: f32) -> [f32; 2] {
+    [f32::min(1., viewport / image), f32::min(1., image / viewport)]
+}
+
+fn sail_aod_diameter() -> f32 {
+    // The shader's radial mapping is zoom * r * (2 - distortion * r^2).
+    let distortion = SAIL_AOD_DISTORTION / SAIL_AOD_RADIUS;
+    let peak = (2. / (3. * distortion)).sqrt().min(SAIL_AOD_RADIUS);
+    let mapped = |r: f32| (r * (2. - distortion * r * r)).abs();
+    let zoom = 1. / (4. * SAIL_AOD_RADIUS);
+    2. * zoom * mapped(peak).max(mapped(SAIL_AOD_RADIUS))
+}
+
+fn square_sail_region(
+    image: f32, screen: f32, lens_center: [f32; 2],
+    [x, y, zoom, lock_x, lock_y, lock_zoom]: [f32; 6], weight: f32,
+) -> ([f32; 2], [f32; 2]) {
+    let [square_w, square_h] = cover_crop(image, 1.);
+    let [lock_w, lock_h] = cover_crop(image, screen);
+    let diameter = sail_aod_diameter();
+    let width = square_w / (zoom * diameter);
+    let height = square_h / (zoom * diameter * screen);
+    let mix = |awake: f32, aod: f32| awake + (aod - awake) * weight;
+    (
+        [mix(lock_x, x - (lens_center[0] - 0.5) * width),
+         mix(lock_y, y + (lens_center[1] - 0.5) * height)],
+        [mix(lock_w / lock_zoom, width), mix(lock_h / lock_zoom, height)],
+    )
+}
+
 #[no_mangle]
-pub unsafe extern "system" fn Java_org_coloralive_NativeScene_sailCrop(_: *mut c_void,_:*mut c_void,handle:i64,x:f32,y:f32,zoom:f32,lx:f32,ly:f32,lzoom:f32) {
-    if handle!=0 {(*(handle as *mut Scene)).sail_crop=Some([x,y,zoom,lx,ly,lzoom]);}
+pub unsafe extern "system" fn Java_org_coloralive_NativeScene_sailCrop(_: *mut c_void,_:*mut c_void,handle:i64,x:f32,y:f32,zoom:f32,lx:f32,ly:f32,lzoom:f32,square:u8) {
+    if handle!=0 {
+        let scene = &mut *(handle as *mut Scene);
+        scene.sail_crop=Some([x,y,zoom,lx,ly,lzoom]);
+        scene.sail_square=square!=0;
+    }
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_org_coloralive_NativeScene_create(_: *mut c_void,_:*mut c_void,w:i32,h:i32,mode:i32,aod:i32,lock:i32,home:i32)->i64 {
     if w<=0||h<=0||!(0..=2).contains(&mode)||![-1,0,1,2,3,4,5,101].contains(&aod)||!(0..=6).contains(&lock)||!(6..=10).contains(&home) {return 0;}
     match Scene::new(w,h,aod,lock,home){Ok(s)=>Box::into_raw(Box::new(s)) as i64,Err(e)=>{log(&e);0}}
+}
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_coloralive_NativeScene_homeBlurScale(
+    _: *mut c_void, _: *mut c_void, handle: i64, scale: f32,
+) {
+    if handle != 0 && (0. ..=2.).contains(&scale) {
+        let scene = &mut *(handle as *mut Scene);
+        if scene.home_blur_scale != scale {
+            scene.home_blur_scale = scale;
+            scene.sail_cache.home_effect = None;
+            scene.sail_cache.blur = None;
+        }
+    }
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_org_coloralive_NativeScene_texture(_: *mut c_void,_:*mut c_void,handle:i64,slot:i32,id:i32,w:i32,h:i32) {
@@ -530,10 +633,12 @@ pub unsafe extern "system" fn Java_org_coloralive_NativeScene_texture(_: *mut c_
     }
 }
 #[no_mangle]
-pub unsafe extern "system" fn Java_org_coloralive_NativeScene_frameCrop(_: *mut c_void,_:*mut c_void,handle:i64,x:f32,y:f32,size:f32,angle:f32) {
+pub unsafe extern "system" fn Java_org_coloralive_NativeScene_frameCrop(_: *mut c_void,_:*mut c_void,handle:i64,x:f32,y:f32,size:f32,angle:f32,paired:u8) {
     if handle!=0&&[x,y,size,angle].iter().all(|v|v.is_finite())&&
         (0.0..=1.0).contains(&x)&&(0.0..=1.0).contains(&y)&&(0.05..=1.0).contains(&size)&&(-45.0..=45.0).contains(&angle){
-        (*(handle as *mut Scene)).frame_crop=[x,y,size,angle];
+        let scene = &mut *(handle as *mut Scene);
+        scene.frame_crop=[x,y,size,angle];
+        scene.paired_frame=paired!=0;
     }
 }
 #[no_mangle]

@@ -184,6 +184,9 @@ final class RenderLoop {
             ++renderRequest;
             if(pendingDecode!=null)pendingDecode.cancel(false);
             if(active!=null)revision=active.revision;
+            if (options.home == SceneOptions.HOME_GAUSSIAN && renderedOptions.homeBlurRadius != options.homeBlurRadius) {
+                NativeScene.homeBlurScale(scene, options.homeBlurRadius / SceneOptions.HOME_BLUR_DEFAULT);
+            }
             setSailOptions(options);
             applyAodRegion();schedule();return;
         }
@@ -195,9 +198,10 @@ final class RenderLoop {
             Bitmap[] photos=new Bitmap[4];
             try{
                 photos[0]=decodePhoto(requested.photo);
-                if(requested.pairedFrame())photos[1]=decodePhoto(requested.framePhoto);
+                if(requested.customFrame())photos[1]=decodePhoto(requested.framePhoto);
                 if(separateHome(requested))photos[2]=decodePhoto(requested.homePhoto);
-                if(requested.sail()&&!requested.sailSample.isEmpty())photos[3]=decodePhoto(sailTexture(requested));
+                String sample=sailTexture(requested);
+                if(requested.sail()&&!sample.isEmpty())photos[3]=decodePhoto(sample);
                 if(handler.post(()->{
                     try{
                         if(!closed&&request==renderRequest&&
@@ -222,6 +226,7 @@ final class RenderLoop {
                 &&old.aodBlurRadius==next.aodBlurRadius
                 &&old.sailSample.equals(next.sailSample)
                 &&old.sailOriginal.equals(next.sailOriginal)
+                &&old.sailSquare==next.sailSquare
                 &&old.sailCropX==next.sailCropX&&old.sailCropY==next.sailCropY&&old.sailCropZoom==next.sailCropZoom
                 &&old.lockCropX==next.lockCropX&&old.lockCropY==next.lockCropY&&old.lockCropZoom==next.lockCropZoom
                 &&old.frameX==next.frameX&&old.frameY==next.frameY&&old.frameSize==next.frameSize&&old.frameAngle==next.frameAngle;
@@ -242,16 +247,19 @@ final class RenderLoop {
         int lock=options.lock,home=options.home;
         scene=NativeScene.create(width,height,mode,options.aod,lock,home);
         if(scene==0)throw new IllegalStateException("Native scene creation failed; see shader log");
+        if (home == SceneOptions.HOME_GAUSSIAN) {
+            NativeScene.homeBlurScale(scene, options.homeBlurRadius / SceneOptions.HOME_BLUR_DEFAULT);
+        }
         motion=new SceneMotion(width,height,mode,PhotoStyle.supported(options.aod)?-1:options.aod,lock,home,false,options.aodBlurRadius);
         textureMotion=new TextureMotion(width,height,mode,lock,home);
         if(PhotoStyle.supported(options.aod)){
             PhotoStyle style=PhotoStyle.get(options.aod);
             frameMotion=new FrameMotion(width,height,mode,options.pairedFrame(),style,
                     style.id==1?options.aodBlurRadius:style.blur);
-            if(options.pairedFrame()){
+            if(options.customFrame()){
                 auxiliary[5]=loadPhoto(options.framePhoto,false,photos==null?null:photos[1]);
                 NativeScene.texture(scene,5,auxiliary[5],homeWidth,homeHeight);
-                NativeScene.frameCrop(scene,options.frameX,options.frameY,options.frameSize,options.frameAngle);
+                NativeScene.frameCrop(scene,options.frameX,options.frameY,options.frameSize,options.frameAngle,options.pairedFrame());
             }
             int[] id=new int[1];GLES30.glGenTextures(1,id,0);auxiliary[0]=id[0];GLES30.glBindTexture(GLES30.GL_TEXTURE_2D,id[0]);
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_MIN_FILTER,GLES30.GL_LINEAR);GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D,GLES30.GL_TEXTURE_MAG_FILTER,GLES30.GL_LINEAR);
@@ -266,12 +274,13 @@ final class RenderLoop {
         applyAodRegion();
         choreographer=Choreographer.getInstance();pacer.reset();
         NativeScene.tint(scene,options.color);
-        if(options.sail()&&!options.sailSample.isEmpty()){
-            auxiliary[6]=loadPhoto(sailTexture(options),false,photos==null?null:photos[3]);
+        String sample=sailTexture(options);
+        if(options.sail()&&!sample.isEmpty()){
+            auxiliary[6]=loadPhoto(sample,false,photos==null?null:photos[3]);
             NativeScene.texture(scene,6,auxiliary[6],homeWidth,homeHeight);
-            if(sailTexture(options).equals(options.sailOriginal)){
+            if(sample.equals(options.sailOriginal)){
                 NativeScene.sailCrop(scene,options.sailCropX,options.sailCropY,options.sailCropZoom,
-                    options.lockCropX,options.lockCropY,options.lockCropZoom);
+                    options.lockCropX,options.lockCropY,options.lockCropZoom,options.sailSquare);
             }
         }
         if(separateHome(options)){
@@ -347,8 +356,9 @@ final class RenderLoop {
         createScene(options,null);revision=active==null?-1:active.revision;
     }
     private String sailTexture(SceneOptions options){
+        if(options.sailSample.isEmpty())return "";
         return !options.sailOriginal.isEmpty()&&new File(context.getFilesDir(),options.sailOriginal).isFile()
-            ?options.sailOriginal:options.sailSample;
+            ?options.sailOriginal:options.sailSquare?"":options.sailSample;
     }
     private Bitmap decodePhoto(String name)throws IOException{
         File file=new File(context.getFilesDir(),name);Bitmap bitmap=null;

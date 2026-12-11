@@ -315,7 +315,8 @@ final class WallpaperStore extends SQLiteOpenHelper {
     private static Set<String> filesFor(JSONObject config) {
         Set<String> files = new HashSet<>();
         for (String key : new String[]{"photo", "photo_source", "home_photo", "home_photo_source",
-                "frame_photo", "frame_photo_source", "sail_sample", "sail_sample_source", "thumbnail"}) {
+                "frame_photo", "frame_photo_source", "frame_shared", "frame_shared_source",
+                "sail_sample", "sail_sample_source", "thumbnail"}) {
             String value = config.optString(key);
             if (value.matches("library-(source|crop|thumb)-[A-Za-z0-9._-]+")) files.add(value);
         }

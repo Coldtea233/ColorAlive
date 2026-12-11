@@ -176,21 +176,23 @@ class HomeActivity : ComponentActivity() {
     }
     private val cropPhoto = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val source = cropSource
+        val role = cropRole
         cropSource = null
         val data = result.data
         val cropped = data?.getStringExtra("photo")
         if (result.resultCode == RESULT_OK && source != null && cropped != null) runWork {
-            val thumb = if (cropRole == "photo") thumbnail(cropped) else null
+            val thumb = if (role == "photo") thumbnail(cropped) else null
             val current = draft ?: Draft(0, "自选照片", JSONObject())
             val config = JSONObject(current.config.toString()).apply {
-                put(cropRole, cropped)
-                put("${cropRole}_source", source)
-                put("${cropRole}_x", data.getFloatExtra("x", .5f).toDouble())
-                put("${cropRole}_y", data.getFloatExtra("y", .5f).toDouble())
-                put("${cropRole}_zoom", data.getFloatExtra("zoom", 1f).toDouble())
-                if (cropRole == "photo") put("thumbnail", thumb)
-                if (cropRole == "home_photo") put("home_follow_lock", false)
-                if (cropRole == "frame_photo") put("frame_pair", true)
+                put(role, cropped)
+                put("${role}_source", source)
+                put("${role}_x", data.getFloatExtra("x", .5f).toDouble())
+                put("${role}_y", data.getFloatExtra("y", .5f).toDouble())
+                put("${role}_zoom", data.getFloatExtra("zoom", 1f).toDouble())
+                if (isAodCrop(role)) put("${role}_square", true)
+                if (role == "photo") put("thumbnail", thumb)
+                if (role == "home_photo") put("home_follow_lock", false)
+                if (role == "frame_photo") put("frame_pair", true)
             }
             draft = current.copy(config = config)
         }
@@ -583,14 +585,29 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun openCrop(source: String, config: JSONObject?, restore: Boolean) {
+        val square = isAodCrop(cropRole)
         cropSource = source
         cropPhoto.launch(Intent(this, PhotoCropActivity::class.java).putExtra("photo", source).apply {
-            if (restore && config != null) {
+            putExtra(PhotoCropActivity.SQUARE, square)
+            if (restore && config != null && (!square || config.optBoolean("${cropRole}_square"))) {
                 putExtra("x", config.optDouble("${cropRole}_x", .5).toFloat())
                 putExtra("y", config.optDouble("${cropRole}_y", .5).toFloat())
                 putExtra("zoom", config.optDouble("${cropRole}_zoom", 1.0).toFloat())
             }
         })
+    }
+
+    private fun isAodCrop(role: String) =
+        role == "sail_sample" || role == "frame_photo" || role == "frame_shared"
+
+    private fun availableCropSource(vararg names: String): String? = names.firstOrNull {
+        it.matches(Regex("library-(source|crop)-[A-Za-z0-9._-]+")) && File(filesDir, it).isFile
+    }
+
+    private fun openAodCrop(role: String, source: String, config: JSONObject) {
+        if (busy) return
+        cropRole = role
+        openCrop(source, config, config.optString("${role}_source") == source)
     }
 
     private suspend fun thumbnail(crop: String): String = withContext(Dispatchers.IO) {
@@ -1268,33 +1285,10 @@ class HomeActivity : ComponentActivity() {
             },
             content = {
                 if (downloadableRelease != null) {
-                    if (downloadingUpdate) {
-                        val total = updateTotalBytes
-                        val downloaded = updateDownloadedBytes
-                        if (total > 0L) {
-                            val progress = (downloaded.toFloat() / total).coerceIn(0f, 1f)
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            androidx.compose.material3.Text(
-                                "${(progress * 100).toInt()}% · ${downloaded / 1_048_576} / ${total / 1_048_576} MB",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        } else {
-                            androidx.compose.material3.LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            androidx.compose.material3.Text(
-                                "${downloaded / 1_048_576} MB 已下载",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                    androidx.compose.material3.Text(
-                        "应用内下载 GitHub 更新可能需要使用代理；若下载失败，可选择“手动更新”前往发布页。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    UpdateDialogDetails(
+                        downloading = downloadingUpdate,
+                        downloadedBytes = updateDownloadedBytes,
+                        totalBytes = updateTotalBytes,
                     )
                 }
             },
@@ -1447,6 +1441,7 @@ class HomeActivity : ComponentActivity() {
                         top = 6.dp,
                         bottom = 8.dp,
                     ),
+                    materialContentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     last = true,
                     summary = {
                         Text(
@@ -1759,7 +1754,6 @@ class HomeActivity : ComponentActivity() {
                 Group(title = "照片") {
                     val lockSource = editor.config.optString("photo_source")
                     val homeSource = editor.config.optString("home_photo_source")
-                    val showFrame = options.aod == 1
                     EditorRow("锁屏照片", first = true, onClick = { pickPhoto("photo") }, trailing = { ValueChevron() })
                     Divider()
                     EditorRow("桌面照片", onClick = { pickPhoto("home_photo") }, trailing = { ValueChevron() })
@@ -1771,85 +1765,79 @@ class HomeActivity : ComponentActivity() {
                         }, trailing = { ValueChevron() })
                     }
                     Divider()
-                    EditorRow("桌面跟随锁屏", last = lockSource.isEmpty() && !showFrame, trailing = {
+                    EditorRow("桌面跟随锁屏", last = lockSource.isEmpty(), trailing = {
                         Switch(checked = options.followLock, onCheckedChange = { update("home_follow_lock", it) })
                     })
                     if (lockSource.isNotEmpty()) {
                         Divider()
-                        EditorRow("重新裁切", last = !showFrame, onClick = {
+                        EditorRow("重新裁切", last = true, onClick = {
                             cropRole = "photo"
                             openCrop(lockSource, editor.config, true)
                         }, trailing = { ValueChevron() })
-                    }
-                    if (showFrame) {
-                        Divider()
-                        EditorRow("留光相框照片", onClick = { pickPhoto("frame_photo") }, trailing = { ValueChevron() })
-                        Divider()
-                        EditorRow("使用独立相框", last = true, trailing = {
-                            Switch(checked = options.framePair, onCheckedChange = { update("frame_pair", it) })
-                        })
                     }
                 }
                 if (AodPosition.adjustable(options.aod)) Group(title = "息屏") {
                     val style = options.aod
                     val independent = SceneOptions.hasPositionOverride(editor.config, style)
-                    val sampleRole = when (style) {
-                        0 -> "sail_sample"
-                        1 -> "frame_photo"
-                        else -> null
+                    val hasSampling = style == 0 || style == 1
+                    val wallpaperSource = remember(editor.config) {
+                        availableCropSource(editor.config.optString("photo_source"), editor.config.optString("photo"))
                     }
-                    val sampleSource = sampleRole?.let {
-                        editor.config.optString("${it}_source").ifEmpty { editor.config.optString("photo_source") }
-                    }.orEmpty()
-                    val canCropSample = sampleRole != null && sampleSource.isNotEmpty()
-                    EditorRow("独立位置", first = true, last = !independent && sampleRole == null, trailing = {
+                    EditorRow("独立位置", first = true, last = !independent && !hasSampling, trailing = {
                         Switch(checked = independent, onCheckedChange = { enabled ->
                             updateWallpaperPosition(style, enabled)
                         })
                     })
                     if (independent) {
                         Divider()
-                        EditorRow("调整独立位置", last = sampleRole == null, onClick = onEditPosition, trailing = {
+                        EditorRow("调整独立位置", last = !hasSampling, onClick = onEditPosition, trailing = {
                             ValueChevron()
                         })
                     }
-                    if (sampleRole != null && canCropSample) {
+                    if (options.sail() && wallpaperSource != null) {
                         Divider()
                         EditorRow("取样区域", onClick = {
-                            cropRole = sampleRole
-                            openCrop(sampleSource, editor.config, editor.config.optString("${sampleRole}_source") == sampleSource)
+                            openAodCrop("sail_sample", wallpaperSource, editor.config)
                         }, trailing = { ValueChevron() })
                     }
-                    if (sampleRole != null) {
+                    if (style == 1) {
                         Divider()
-                        var radius by remember(editor.id, style, options.aodBlurRadius) {
-                            mutableFloatStateOf(options.aodBlurRadius)
-                        }
-                        val onChange: (Float) -> Unit = { radius = it }
-                        val onFinish: () -> Unit = {
-                            val value = kotlin.math.round(radius).toInt()
-                            radius = value.toFloat()
-                            update(if (style == 0) "sail_blur_radius" else "frame_blur_radius", value)
-                        }
-                        Item(last = !options.sail(), contentPadding = PaddingValues(
-                            horizontal = CouiPageDefaults.rowPadding, vertical = 6.dp,
-                        ), title = {
-                            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("模糊半径", kind = CouiTextKind.ItemTitle)
-                                    Text("${kotlin.math.round(radius).toInt()} px", kind = CouiTextKind.ItemValue)
-                                }
-                                val slider = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                    .semantics { contentDescription = "模糊半径" }
-                                if (materialUi) androidx.compose.material3.Slider(
-                                    value = radius, onValueChange = onChange, modifier = slider,
-                                    valueRange = 0f..64f, onValueChangeFinished = onFinish,
-                                ) else com.itos.coui.slider.Slider(
-                                    modifier = slider, value = radius, onValueChange = onChange,
-                                    valueRange = 0f..64f, onValueChangeFinished = onFinish,
-                                )
-                            }
+                        EditorRow("使用独立相框", trailing = {
+                            Switch(checked = options.framePair, onCheckedChange = { update("frame_pair", it) })
                         })
+                        if (options.framePair || wallpaperSource != null) {
+                            Divider()
+                            EditorRow("流光相框照片", onClick = {
+                                if (options.framePair) pickPhoto("frame_photo")
+                                else if (wallpaperSource != null) openAodCrop("frame_shared", wallpaperSource, editor.config)
+                            }, trailing = { ValueChevron() })
+                        }
+                        if (options.framePair) {
+                            val frameSource = remember(editor.config) {
+                                availableCropSource(
+                                    editor.config.optString("frame_photo_source"),
+                                    editor.config.optString("frame_photo"),
+                                ) ?: wallpaperSource
+                            }
+                            if (frameSource != null) {
+                                Divider()
+                                EditorRow("取样区域", onClick = {
+                                    openAodCrop("frame_photo", frameSource, editor.config)
+                                }, trailing = { ValueChevron() })
+                            }
+                        }
+                    }
+                    if (hasSampling) {
+                        Divider()
+                        BlurRadiusRow(
+                            wallpaperId = editor.id,
+                            configKey = if (style == 0) "sail_blur_radius" else "frame_blur_radius",
+                            savedRadius = options.aodBlurRadius,
+                            maximum = 64f,
+                            unit = " px",
+                            accessibilityLabel = "息屏模糊半径",
+                            last = !options.sail(),
+                        )
                     }
                     if (options.sail()) {
                         Divider()
@@ -1857,6 +1845,20 @@ class HomeActivity : ComponentActivity() {
                             Switch(checked = options.sailContinuousAod, onCheckedChange = { update("sail_continuous_aod", it) })
                         })
                     }
+                }
+            }
+            if (options.home == SceneOptions.HOME_GAUSSIAN) {
+                Group(title = "桌面") {
+                    BlurRadiusRow(
+                        wallpaperId = editor.id,
+                        configKey = SceneOptions.HOME_BLUR_RADIUS,
+                        savedRadius = options.homeBlurRadius,
+                        maximum = SceneOptions.HOME_BLUR_MAX.toFloat(),
+                        unit = "%",
+                        accessibilityLabel = "桌面模糊半径",
+                        first = true,
+                        last = true,
+                    )
                 }
             }
             if (editor.id != 0L) {
@@ -1892,6 +1894,48 @@ class HomeActivity : ComponentActivity() {
         positions.put(style.toString(), position)
         config.put(SceneOptions.AOD_POSITIONS, positions)
         draft = current.copy(config = config)
+    }
+
+    @Composable
+    private fun BlurRadiusRow(
+        wallpaperId: Long,
+        configKey: String,
+        savedRadius: Float,
+        maximum: Float,
+        unit: String,
+        accessibilityLabel: String,
+        first: Boolean = false,
+        last: Boolean = false,
+    ) {
+        var radius by remember(wallpaperId, configKey, savedRadius) { mutableFloatStateOf(savedRadius) }
+        val onChange: (Float) -> Unit = { radius = it }
+        val onFinish: () -> Unit = {
+            val value = radius.roundToInt()
+            radius = value.toFloat()
+            update(configKey, value)
+        }
+        Item(
+            first = first,
+            last = last,
+            contentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = 6.dp),
+            title = {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("模糊半径", kind = CouiTextKind.ItemTitle)
+                        Text("${radius.roundToInt()}$unit", kind = CouiTextKind.ItemValue)
+                    }
+                    val slider = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .semantics { contentDescription = accessibilityLabel }
+                    if (materialUi) MaterialSlider(
+                        value = radius, onValueChange = onChange, modifier = slider,
+                        valueRange = 0f..maximum, onValueChangeFinished = onFinish,
+                    ) else CouiSlider(
+                        modifier = slider, value = radius, onValueChange = onChange,
+                        valueRange = 0f..maximum, onValueChangeFinished = onFinish,
+                    )
+                }
+            },
+        )
     }
 
     @Composable
@@ -2055,10 +2099,10 @@ class HomeActivity : ComponentActivity() {
 
     private fun modeTitle(key: String) = when (key) { "aod" -> "息屏"; "lock" -> "锁屏"; else -> "桌面" }
     private fun modes(key: String) = when (key) {
-        "aod" -> listOf(0 to "启航", 1 to "留光", 2 to "星月", 3 to "轻启", 4 to "山脉", 5 to "银河", 101 to "全屏", -1 to "关闭")
+        "aod" -> listOf(0 to "启航", 1 to "流光", 2 to "星月", 3 to "轻启", 4 to "山脉", 5 to "银河", 101 to "全屏", -1 to "关闭")
         "lock" -> listOf(0 to "原图", 1 to "条纹玻璃", 2 to "曲纹玻璃", 3 to "磨砂玻璃", 6 to "高斯模糊",
             4 to "纯色", 5 to "滤色")
-        else -> listOf(6 to "原图", 7 to "条纹玻璃", 8 to "曲纹玻璃", 9 to "磨砂玻璃", 10 to "高斯模糊")
+        else -> listOf(6 to "原图", 7 to "条纹玻璃", 8 to "曲纹玻璃", 9 to "磨砂玻璃", SceneOptions.HOME_GAUSSIAN to "高斯模糊")
     }
 
     private fun ensurePositionPreviewWallpaper() {

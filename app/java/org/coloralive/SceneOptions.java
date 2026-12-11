@@ -6,10 +6,13 @@ import org.json.JSONObject;
 /** A complete snapshot; preview edits never change the applied snapshot. */
 final class SceneOptions {
     static final String APPLIED="scene", DRAFT="scene.preview";
+    static final int HOME_GAUSSIAN = 10, HOME_BLUR_DEFAULT = 100, HOME_BLUR_MAX = 200;
+    static final String HOME_BLUR_RADIUS = "home_blur_radius";
     final int aod,lock,home,color;
-    final float aodBlurRadius;
+    final float aodBlurRadius, homeBlurRadius;
     final String photo,homePhoto,framePhoto,sailSample;
     final String sailOriginal;
+    final boolean sailSquare;
     final float sailCropX,sailCropY,sailCropZoom,lockCropX,lockCropY,lockCropZoom;
     static final String SAIL_OFFSET = "sail_offset";
     static final String SAIL_OFFSET_OVERRIDE = "sail_offset_override";
@@ -45,7 +48,9 @@ final class SceneOptions {
         this.frameOffsetX=positionX(config, aod, frameOffsetX);
         this.frameOffsetY=positionY(config, aod, frameOffsetY);
         lock=l>=0&&l<=6?l:2;
-        home=h>=6&&h<=10?h:6;
+        home=h>=6&&h<=HOME_GAUSSIAN?h:6;
+        homeBlurRadius = finite((float) config.optDouble(HOME_BLUR_RADIUS, HOME_BLUR_DEFAULT),
+                0, HOME_BLUR_MAX, HOME_BLUR_DEFAULT);
         color=config.optInt("color",0xff264552);
         String name=config.optString("photo","photo");
         photo=name!=null&&name.matches("[A-Za-z0-9._-]+")&&!name.equals(".")&&!name.equals("..")?name:"photo";
@@ -53,18 +58,29 @@ final class SceneOptions {
         homePhoto=name!=null&&name.matches("[A-Za-z0-9._-]+")&&!name.equals(".")&&!name.equals("..")?name:photo;
         followLock=config.optBoolean("home_follow_lock",true);
         framePair=config.optBoolean("frame_pair",true);
-        name=config.optString("frame_photo",photo);
-        framePhoto=name!=null&&name.matches("[A-Za-z0-9._-]+")&&!name.equals(".")&&!name.equals("..")?name:photo;
+        String photoSource=config.optString("photo_source","");
+        if(framePair){
+            name=config.optString("frame_photo",photo);
+            framePhoto=name.matches("[A-Za-z0-9._-]+")&&!name.equals(".")&&!name.equals("..")?name:photo;
+        }else{
+            name=config.optString("frame_shared","");
+            String source=config.optString("frame_shared_source","");
+            framePhoto=name.matches("library-crop-[A-Za-z0-9._-]+")
+                &&(source.equals(photo)||!source.isEmpty()&&source.equals(photoSource))?name:"";
+        }
         name=config.optString("sail_sample","");
         sailSample=name.matches("library-crop-[A-Za-z0-9._-]+")?name:"";
         String source=config.optString("sail_sample_source","");
-        sailOriginal=source.matches("library-source-[A-Za-z0-9._-]+")&&source.equals(config.optString("photo_source"))?source:"";
+        sailSquare=config.optBoolean("sail_sample_square");
+        boolean original=source.matches("library-source-[A-Za-z0-9._-]+")&&source.equals(photoSource);
+        boolean currentCrop=sailSquare&&source.equals(photo)&&photo.matches("library-crop-[A-Za-z0-9._-]+");
+        sailOriginal=original||currentCrop?source:"";
         sailCropX=finite((float)config.optDouble("sail_sample_x",.5),0,1,.5f);
         sailCropY=finite((float)config.optDouble("sail_sample_y",.5),0,1,.5f);
         sailCropZoom=finite((float)config.optDouble("sail_sample_zoom",1),1,8,1);
-        lockCropX=finite((float)config.optDouble("photo_x",.5),0,1,.5f);
-        lockCropY=finite((float)config.optDouble("photo_y",.5),0,1,.5f);
-        lockCropZoom=finite((float)config.optDouble("photo_zoom",1),1,8,1);
+        lockCropX=currentCrop?.5f:finite((float)config.optDouble("photo_x",.5),0,1,.5f);
+        lockCropY=currentCrop?.5f:finite((float)config.optDouble("photo_y",.5),0,1,.5f);
+        lockCropZoom=currentCrop?1f:finite((float)config.optDouble("photo_zoom",1),1,8,1);
         frameX=finite((float)config.optDouble("frame_x",.5),0,1,.5f);
         frameY=finite((float)config.optDouble("frame_y",.5),0,1,.5f);
         frameSize=finite((float)config.optDouble("frame_size",1),.05f,1,1);
@@ -104,5 +120,6 @@ final class SceneOptions {
     static float globalSailY(float offset){return AodPosition.clampOffsetY(0,offset);}
     static float sailX(float offset){return AodPosition.clampX(offset);}
     boolean pairedFrame(){return aod==1&&framePair;}
+    boolean customFrame(){return aod==1&&!framePhoto.isEmpty();}
     boolean sail(){return aod==0;}
 }

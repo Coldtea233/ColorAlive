@@ -8,22 +8,23 @@ import android.widget.Toast;
 import androidx.activity.ComponentActivity;
 import java.io.*;
 
-/** Fixed display-aspect crop. Source remains private and untouched until confirmation. */
+/** Fixed-aspect crop for either the display or a square AOD selection. */
 public final class PhotoCropActivity extends ComponentActivity {
+    static final String SQUARE = "square";
     private final PhotoViewport viewport=new PhotoViewport();
     private String source;
     private Bitmap bitmap;
     private CropView cropView;
     private CropChrome chrome;
-    private int screenWidth,screenHeight;
+    private int cropWidth,cropHeight;
     private boolean saving;
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         source=getIntent().getStringExtra("photo");
-        if(source==null||!source.matches("library-source-[A-Za-z0-9._-]+")||!new File(getFilesDir(),source).isFile()){finish();return;}
+        if(source==null||!source.matches("library-(source|crop)-[A-Za-z0-9._-]+")||!new File(getFilesDir(),source).isFile()){finish();return;}
         Point screen=new Point();getWindowManager().getDefaultDisplay().getRealSize(screen);
-        screenWidth=screen.x;screenHeight=screen.y;
+        cropWidth=screen.x;cropHeight=getIntent().getBooleanExtra(SQUARE,false)?screen.x:screen.y;
         Bundle selection=state==null?getIntent().getExtras():state;
         if(selection!=null)viewport.restore(selection.getFloat("x",.5f),selection.getFloat("y",.5f),selection.getFloat("zoom",1));
         cropView = new CropView();
@@ -38,7 +39,7 @@ public final class PhotoCropActivity extends ComponentActivity {
                 int w=info.getSize().getWidth(),h=info.getSize().getHeight();float scale=Math.min(1,2048f/Math.max(w,h));
                 decoder.setTargetSize(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             });
-            runOnUiThread(()->{if(isDestroyed()||isFinishing()){decoded.recycle();return;}bitmap=decoded;viewport.dimensions(bitmap.getWidth(),bitmap.getHeight(),screenWidth,screenHeight);chrome.setReady(true);cropView.invalidate();});
+            runOnUiThread(()->{if(isDestroyed()||isFinishing()){decoded.recycle();return;}bitmap=decoded;viewport.dimensions(bitmap.getWidth(),bitmap.getHeight(),cropWidth,cropHeight);chrome.setReady(true);cropView.invalidate();});
         }catch(Exception e){runOnUiThread(()->{if(!isDestroyed()){Toast.makeText(this,"无法读取照片："+e.getMessage(),Toast.LENGTH_LONG).show();finish();}});}},"PhotoCropDecode").start();
     }
     private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
@@ -56,7 +57,7 @@ public final class PhotoCropActivity extends ComponentActivity {
             });
         }
         @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
-            float width=Math.max(1,w-dp(32)),height=Math.max(1,h-dp(16)),ratio=(float)screenWidth/screenHeight;
+            float width=Math.max(1,w-dp(32)),height=Math.max(1,h-dp(16)),ratio=(float)cropWidth/cropHeight;
             width=Math.min(width,height*ratio);height=width/ratio;
             frame.set((w-width)/2,(h-height)/2,(w+width)/2,(h+height)/2);
         }
@@ -99,10 +100,10 @@ public final class PhotoCropActivity extends ComponentActivity {
         if (bitmap == null || saving) return;
         saving = true;
         chrome.setSaving(true);
-        PhotoViewport selected=new PhotoViewport();selected.dimensions(bitmap.getWidth(),bitmap.getHeight(),screenWidth,screenHeight);selected.restore(viewport.centerX(),viewport.centerY(),viewport.zoom());
+        PhotoViewport selected=new PhotoViewport();selected.dimensions(bitmap.getWidth(),bitmap.getHeight(),cropWidth,cropHeight);selected.restore(viewport.centerX(),viewport.centerY(),viewport.zoom());
         new Thread(()->{File output=null;try{
-            float scale=Math.min(1,2048f/Math.max(screenWidth,screenHeight));
-            Bitmap image=export(new File(getFilesDir(),source),selected,Math.max(1,Math.round(screenWidth*scale)),Math.max(1,Math.round(screenHeight*scale)));
+            float scale=Math.min(1,2048f/Math.max(cropWidth,cropHeight));
+            Bitmap image=export(new File(getFilesDir(),source),selected,Math.max(1,Math.round(cropWidth*scale)),Math.max(1,Math.round(cropHeight*scale)));
             try{output=File.createTempFile("library-crop-",".png",getFilesDir());try(FileOutputStream out=new FileOutputStream(output)){if(!image.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("无法保存裁切结果");}}finally{image.recycle();}
             File ready=output;runOnUiThread(()->{if(isDestroyed()||isFinishing()){ready.delete();return;}setResult(RESULT_OK,new Intent().putExtra("photo",ready.getName())
                     .putExtra("x",selected.centerX()).putExtra("y",selected.centerY()).putExtra("zoom",selected.zoom()));finish();});

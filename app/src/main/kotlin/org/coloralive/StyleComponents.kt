@@ -1,7 +1,15 @@
 package org.coloralive
 
+import android.os.Build
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -13,6 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -21,9 +32,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.dialog.CouiDialogAction
+import com.itos.coui.dialog.CouiDialogDefaults
 import com.itos.coui.dialog.CouiDialogMaterial
 import com.itos.coui.dialog.CouiSingleChoiceItem
 import com.itos.coui.dialog.Dialog as CouiDialog
@@ -33,6 +46,9 @@ import com.itos.coui.layout.Item as CouiItem
 import com.itos.coui.layout.Divider as CouiDivider
 import com.itos.coui.layout.Scaffold as CouiScaffold
 import com.itos.coui.layout.CouiPageDefaults
+import com.itos.coui.progressbar.ConicGlowProgressBar
+import com.itos.coui.progressbar.CouiConicProgressDefaults
+import com.itos.coui.progressbar.CouiConicProgressRenderer
 import com.itos.coui.scroll.couiVerticalScroll
 import com.itos.coui.switch.Switch as CouiSwitch
 import com.itos.coui.text.CouiTextKind
@@ -158,6 +174,7 @@ internal fun Item(
     onClick: (() -> Unit)? = null, enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = CouiPageDefaults.contentPadding),
     first: Boolean = false, last: Boolean = false,
+    materialContentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
     title: @Composable () -> Unit,
 ) {
     if (!materialUi) {
@@ -170,7 +187,6 @@ internal fun Item(
         if (last) (if (first) 1 else 2) else 3,
     )
     val row = Modifier.fillMaxWidth().heightIn(min = 64.dp).then(modifier)
-    val rowPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
     val colors = ListItemDefaults.segmentedColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     )
@@ -178,7 +194,7 @@ internal fun Item(
         SegmentedListItem(
             onClick = onClick, shapes = shapes, modifier = row, enabled = enabled,
             colors = colors,
-            contentPadding = rowPadding,
+            contentPadding = materialContentPadding,
             supportingContent = summary, leadingContent = icon, trailingContent = trailing,
             content = title,
         )
@@ -186,7 +202,7 @@ internal fun Item(
         SegmentedListItem(
             shapes = shapes, modifier = row, enabled = enabled,
             colors = colors,
-            contentPadding = rowPadding,
+            contentPadding = materialContentPadding,
             supportingContent = summary, leadingContent = icon, trailingContent = trailing,
             content = title,
         )
@@ -264,6 +280,95 @@ internal fun Dialog(
                 androidx.compose.material3.Text(action.text)
             } } },
         )
+    }
+}
+
+@Composable
+internal fun UpdateDialogDetails(downloading: Boolean, downloadedBytes: Long, totalBytes: Long) {
+    val useMaterial = materialUi
+    val contentPadding = if (useMaterial) Modifier else Modifier.padding(
+        start = CouiDialogDefaults.contentPadding,
+        end = CouiDialogDefaults.contentPadding,
+        bottom = 8.dp,
+    )
+    val textColor = uiSurfaceVariant
+    Column(
+        Modifier.fillMaxWidth().then(contentPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (downloading) {
+            val progress = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else null
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (useMaterial) {
+                    if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    CouiDownloadProgress(progress)
+                }
+                val downloaded = downloadedBytes / 1_048_576
+                val text = if (progress == null) "$downloaded MB 已下载" else
+                    "${(progress * 100).toInt()}% · $downloaded / ${totalBytes / 1_048_576} MB"
+                if (useMaterial) {
+                    androidx.compose.material3.Text(text, color = textColor, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    CouiText(text = text, kind = CouiTextKind.ItemSummary, color = textColor)
+                }
+            }
+        }
+        val proxyHint = "应用内下载 GitHub 更新可能需要使用代理。下载失败时，可通过「手动更新」前往发布页"
+        if (useMaterial) {
+            androidx.compose.material3.Text(proxyHint, color = textColor, style = MaterialTheme.typography.bodySmall)
+        } else {
+            CouiText(text = proxyHint, kind = CouiTextKind.ItemSummary, color = textColor)
+        }
+    }
+}
+
+@Composable
+private fun CouiDownloadProgress(progress: Float?) {
+    val accent = CouiTheme.colorScheme.controlAccent
+    val track = CouiConicProgressDefaults.trackColor(CouiTheme.isDark)
+    if (progress != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val renderer = remember { runCatching { CouiConicProgressRenderer() }.getOrNull() }
+        if (renderer != null) {
+            ConicGlowProgressBar(
+                modifier = Modifier.fillMaxWidth().height(CouiConicProgressDefaults.minHeight),
+                progress = progress,
+                playing = false,
+                renderer = renderer,
+                trackColor = track,
+            )
+            return
+        }
+    }
+
+    // Match the COUI track while the total is unknown or a shader is unavailable.
+    val travel = if (progress == null) {
+        val transition = rememberInfiniteTransition(label = "COUI download")
+        transition.animateFloat(
+            initialValue = -.28f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing)),
+            label = "Progress segment",
+        )
+    } else null
+    val semantics = if (progress == null) Modifier.progressSemantics() else Modifier.progressSemantics(progress)
+    Box(Modifier.fillMaxWidth().height(CouiConicProgressDefaults.minHeight).then(semantics),
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+            val radius = CornerRadius(size.height / 2)
+            drawRoundRect(track, cornerRadius = radius)
+            val position = travel?.value ?: 0f
+            val start = position.coerceAtLeast(0f)
+            val end = progress ?: (position + .28f).coerceAtMost(1f)
+            if (end > start) {
+                val x = if (layoutDirection == LayoutDirection.Rtl) 1f - end else start
+                drawRoundRect(
+                    accent, topLeft = Offset(x * size.width, 0f),
+                    size = Size((end - start) * size.width, size.height), cornerRadius = radius,
+                )
+            }
+        }
     }
 }
 
